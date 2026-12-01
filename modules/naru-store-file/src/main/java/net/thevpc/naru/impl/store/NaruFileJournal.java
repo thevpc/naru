@@ -227,24 +227,28 @@ final class NaruFileJournal {
 
     /** Replays one log file; {@code false} when there was none, or nothing in it. */
     private boolean replay(Path log) throws IOException {
-        if (!Files.isRegularFile(log) || Files.size(log) == 0) {
+        if (!Files.isRegularFile(log)) {
             return Files.exists(log);
         }
+        long remaining = Files.size(log);
         try (InputStream raw = Files.newInputStream(log);
              DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(raw))) {
-            while (true) {
+            while (remaining >= 2 * Integer.BYTES) {
                 byte[] body;
                 int expected;
                 try {
                     int length = in.readInt();
                     expected = in.readInt();
-                    if (length < 0 || length > (64 << 20)) {
+                    remaining -= 2 * Integer.BYTES;
+                    // The writer can log large payloads. Bound the read by the file's actual size.
+                    if (length < 0 || length > remaining) {
                         break;
                     }
                     body = in.readNBytes(length);
                     if (body.length != length) {
                         break;
                     }
+                    remaining -= length;
                 } catch (EOFException e) {
                     break;
                 }
