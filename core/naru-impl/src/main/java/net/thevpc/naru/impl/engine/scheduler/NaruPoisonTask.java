@@ -156,7 +156,7 @@ public class NaruPoisonTask implements NaruTask {
     }
 
     @Override
-    public NaruTask setModel(NaruModelConfig model) {
+    public NaruTask model(NaruModelConfig model) {
         throw new NUnsupportedOperationException();
     }
 

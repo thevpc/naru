@@ -662,8 +662,8 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         var task = session.session().findTask(selectedTaskId).orNull();
         if (task == null) return;
         try {
-            task.setModel(new net.thevpc.naru.api.model.NaruModelConfig(key));
-            // setModel is silent: the status bar's model label only knows what a finished call
+            task.model(new net.thevpc.naru.api.model.NaruModelConfig(key));
+            // changing the model is silent: the status bar's model label only knows what a finished call
             // reported, so the picker has to ask for a re-read.
             session.refreshModelLabel();
         } catch (RuntimeException ex) {

@@ -1,11 +1,9 @@
 package net.thevpc.naru.ext.tools.llm;
 
 import net.thevpc.naru.api.agent.NaruVisibility;
-import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.model.*;
-import net.thevpc.naru.api.registry.NaruDirectiveCallContext;
 import net.thevpc.naru.api.registry.NaruDirectiveBase;
 import net.thevpc.naru.api.routine.NaruStmtResult;
 import net.thevpc.naru.api.util.NaruUtils;
@@ -69,7 +67,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
                     context.errln(msg);
                     return NaruStmtResult.ofError();
                 }
-                context.task().setModel(k);
+                context.task().model(k);
                 context.outln(NMsg.ofC("Selected model : %s",
                         task.model().toText()));
                 return NaruStmtResult.ofSuccess();
@@ -95,7 +93,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
                     context.errln(msg);
                     return NaruStmtResult.ofError();
                 }
-                context.task().setModel(k);
+                context.task().model(k);
                 NAssert.requireNamedNonNull(k, "key");
                 context.task().session().setProjectEnv("model", k.toElement(), NaruVisibility.PRIVATE);
                 context.outln(NMsg.ofC("switch global model : %s",
@@ -566,7 +564,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
         if (exactMatch != null) {
             NaruModelConfig selected = task.session().findModel(exactMatch.key().toString()).orNull();
             if (selected != null) {
-                task.setModel(selected);
+                task.model(selected);
                 context.outln(NMsg.ofC("Selected model : %s", task.model().toText()));
                 return NaruStmtResult.ofSuccess();
             }
@@ -667,7 +665,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
             context.errln(msg);
             return NaruStmtResult.ofError();
         }
-        context.task().setModel(k);
+        context.task().model(k);
         context.outln(NMsg.ofC("Selected model : %s",
                 task.model().toText()));
         return NaruStmtResult.ofSuccess(NElement.of(task.model().toText().filteredText()));

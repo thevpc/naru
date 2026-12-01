@@ -70,9 +70,9 @@ public class NaruLazyModelResolutionTest {
     public void anExplicitModelWinsOverEverythingElse() {
         NaruTask task = taskFor(tempProject());
         NaruModelConfig explicit = new NaruModelConfig("fake", "explicit-probe");
-        task.setModel(explicit);
+        task.model(explicit);
         Assertions.assertEquals(explicit.key(), task.model().key(),
-                "setModel must beat the spawn hint and the project env");
+                "an explicit model must beat the spawn hint and the project env");
     }
 
     @Test
@@ -86,14 +86,14 @@ public class NaruLazyModelResolutionTest {
     public void aChildInheritsItsParentModelByDefault() {
         NaruSession session = sessionFor(tempProject(), true);
         NaruTask parent = session.newTask(NaruTaskSpec.of());
-        parent.setModel(new NaruModelConfig("fake", "parent-probe"));
+        parent.model(new NaruModelConfig("fake", "parent-probe"));
 
         NaruTask child = session.newTask(NaruTaskSpec.of().parentId(parent.id()));
         Assertions.assertEquals(parent.model().key(), child.model().key(),
                 "a child that never picks a model follows its parent");
         Assertions.assertEquals("parent-probe", child.model().model());
 
-        child.setModel(new NaruModelConfig("fake", "child-probe"));
+        child.model(new NaruModelConfig("fake", "child-probe"));
         Assertions.assertEquals("child-probe", child.model().model(),
                 "a child that picks its own model keeps it");
     }

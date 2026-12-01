@@ -1,12 +1,10 @@
 package net.thevpc.naru.impl.engine;
 
 import net.thevpc.naru.api.model.NaruModelContext;
-import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruRole;
 import net.thevpc.naru.api.agent.NaruSession;
-import net.thevpc.naru.api.agent.NaruToolCallEvent;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.model.NaruCachingMode;
 import net.thevpc.naru.api.model.NaruMessage;
@@ -60,14 +58,6 @@ public class NaruTurnOutputChannelTest {
         final List<String> lines = new ArrayList<>();
 
         @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
-        public void requestInput(NaruInputRequest request) {
-        }
-
-        @Override
         public void write(NaruLogMode mode, NMsg message) {
             lines.add(mode + " " + message);
         }
@@ -75,14 +65,6 @@ public class NaruTurnOutputChannelTest {
         @Override
         public void writeStream(NaruLogMode mode, NMsg fragment, boolean end) {
             lines.add(mode + " " + fragment + (end ? "[end]" : ""));
-        }
-
-        @Override
-        public void reportToolCall(NaruToolCallEvent event) {
-        }
-
-        @Override
-        public void close() {
         }
 
         List<String> with(String needle) {
@@ -235,7 +217,7 @@ public class NaruTurnOutputChannelTest {
         Recorder recorder = new Recorder();
         NaruSession s = sessionOf(recorder);
         NaruTask task = s.newTask(NaruTaskSpec.of().statements("what is the capital of tunisia"));
-        task.setModel(new NaruModelConfig("fake", "fake-model"));
+        task.model(new NaruModelConfig("fake", "fake-model"));
         s.start();
         task.unhold();
         assertTrueFinished(task, recorder);
@@ -250,7 +232,7 @@ public class NaruTurnOutputChannelTest {
         Recorder recorder = new Recorder();
         NaruSession s = sessionOf(recorder);
         NaruTask task = s.newTask(NaruTaskSpec.of().statements("what is the capital of tunisia"));
-        task.setModel(new NaruModelConfig("fake", "fake-model"));
+        task.model(new NaruModelConfig("fake", "fake-model"));
         s.start();
         task.unhold();
         assertTrueFinished(task, recorder);

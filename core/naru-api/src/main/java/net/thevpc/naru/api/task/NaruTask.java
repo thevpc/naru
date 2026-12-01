@@ -370,9 +370,11 @@ public interface NaruTask extends NToElement {
 
     int clearHistory();
 
+    /** The model this task talks through, or {@code null} until one is picked. */
     NaruModelConfig model();
 
-    NaruTask setModel(NaruModelConfig model);
+    /** Selects the model this task talks through; returns this task, like the other fluent setters. */
+    NaruTask model(NaruModelConfig model);
 
     int trimHistory(int count);
 

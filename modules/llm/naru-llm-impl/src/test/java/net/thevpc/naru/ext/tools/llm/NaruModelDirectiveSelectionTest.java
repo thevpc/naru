@@ -178,10 +178,11 @@ public class NaruModelDirectiveSelectionTest {
                         case "session":
                             return session;
                         case "model":
+                            if (args != null && args.length == 1) {
+                                selected[0] = (NaruModelConfig) args[0];
+                                return taskRef[0];
+                            }
                             return selected[0];
-                        case "setModel":
-                            selected[0] = (NaruModelConfig) args[0];
-                            return taskRef[0];
                         case "log":
                             for (Object a : args) {
                                 if (a instanceof net.thevpc.nuts.text.NMsg) {

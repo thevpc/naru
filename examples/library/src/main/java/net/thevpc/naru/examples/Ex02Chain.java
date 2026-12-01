@@ -84,7 +84,7 @@ public class Ex02Chain {
                         // steps can also compute without the model: /set evaluates expressions
                         "/set summary = \"[\" + category + \"] \" + order_id + \": \" + status"
                 ));
-        chain.setModel(Examples.model());
+        chain.model(Examples.model());
 
         session.start();
         chain.unhold();

@@ -2,7 +2,6 @@ package net.thevpc.naru.impl.engine;
 
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.agent.NaruInteraction;
-import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruSessionListener;
@@ -219,14 +218,6 @@ public class NaruProjectInitializationTest {
         }
 
         @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
-        public void requestInput(NaruInputRequest request) {
-        }
-
-        @Override
         public void write(NaruLogMode mode, NMsg message) {
             if (message != null) {
                 written.add(message.toString());
@@ -238,10 +229,6 @@ public class NaruProjectInitializationTest {
             if (fragment != null) {
                 written.add(fragment.toString());
             }
-        }
-
-        @Override
-        public void close() {
         }
     }
 

@@ -22,6 +22,8 @@ import net.thevpc.nuts.text.NMsg;
  * A session may be hibernated and later resumed through a fresh activation. An
  * implementation that owns a thread starts and stops it in these methods, which is why
  * a headless session has no input thread at all.
+ * <p>
+ * Every method has a no-op default, so a host implements only the callbacks it needs.
  */
 public interface NaruInteraction {
 
@@ -40,7 +42,8 @@ public interface NaruInteraction {
     }
 
     /** Called once per activation, before any task runs in that activation. */
-    void open(NaruSession session);
+    default void open(NaruSession session) {
+    }
 
     /** Called when an activation is being checkpointed and released for hibernation. */
     default void onHibernate() {
@@ -54,14 +57,16 @@ public interface NaruInteraction {
      * Asks the user a question on behalf of a blocked task. Must return promptly: the task
      * stays blocked until the returned request is delivered or cancelled.
      */
-    void requestInput(NaruInputRequest request);
+    default void requestInput(NaruInputRequest request) {
+    }
 
     /**
      * Reports a piece of session output. Called for every {@code NaruLogMode}, on
      * whichever thread produced it. A consumer that throws is ignored — output is a
      * side channel and must never fail the work that produced it.
      */
-    void write(NaruLogMode mode, NMsg message);
+    default void write(NaruLogMode mode, NMsg message) {
+    }
 
     /**
      * Reports a fragment of output that is still being produced, and that the user is
@@ -80,7 +85,8 @@ public interface NaruInteraction {
      * the source of truth and the host can resynchronize from its last completed-message
      * cursor.
      */
-    void writeStream(NaruLogMode mode, NMsg fragment, boolean end);
+    default void writeStream(NaruLogMode mode, NMsg fragment, boolean end) {
+    }
 
     /**
      * Reports that a model tool call started, parked, returned or failed.
@@ -117,5 +123,6 @@ public interface NaruInteraction {
     }
 
     /** Called once per activation when it closes. Must not block. */
-    void close();
+    default void close() {
+    }
 }

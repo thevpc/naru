@@ -2135,7 +2135,7 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
     }
 
     @Override
-    public NaruTask setModel(NaruModelConfig model) {
+    public NaruTask model(NaruModelConfig model) {
         this.model = model;
         fireChanged();
         return this;

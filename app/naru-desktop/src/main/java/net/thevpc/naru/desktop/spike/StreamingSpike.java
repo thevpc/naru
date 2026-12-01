@@ -78,7 +78,7 @@
 //        session.registry().registerModelProvider(model.provider());
 //
 //        NaruTask task = session.newTask(NaruTaskSpec.of().statements("noop"));
-//        task.setModel(new NaruModelConfig("fake", "fake-model"));
+//        task.model(new NaruModelConfig("fake", "fake-model"));
 //
 //        long t0 = System.currentTimeMillis();
 //        // a worker thread, exactly like the actor loop: the host must return immediately

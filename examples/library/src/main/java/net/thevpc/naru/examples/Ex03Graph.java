@@ -10,7 +10,6 @@ import net.thevpc.naru.api.model.NaruScriptedModelProvider;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.naru.examples.support.Examples;
-import net.thevpc.nuts.elem.NElement;
 
 import java.time.Duration;
 import java.util.List;
@@ -94,7 +93,7 @@ public class Ex03Graph {
 
         NaruSession session = Examples.session(ws);
         NaruTask graph = session.newTask(NaruTaskSpec.of().name("graph").statements(GRAPH));
-        graph.setModel(Examples.model());
+        graph.model(Examples.model());
 
         session.start();
         graph.unhold();

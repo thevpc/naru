@@ -1,6 +1,7 @@
 package net.thevpc.naru.api.model;
 
 import net.thevpc.naru.api.agent.NaruSession;
+import net.thevpc.nuts.ext.NServiceLoader;
 import net.thevpc.nuts.spi.NComponent;
 import net.thevpc.nuts.text.NMsg;
 import net.thevpc.nuts.time.NDuration;
@@ -8,6 +9,7 @@ import net.thevpc.nuts.util.NIllegalArgumentException;
 import net.thevpc.nuts.util.NLiteral;
 import net.thevpc.nuts.util.NOptional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -16,6 +18,21 @@ import java.util.Set;
  * Implement this interface to add a new provider.
  */
 public interface NaruModelProvider extends NComponent {
+
+    /**
+     * Every provider discoverable on the current thread's classpath, in discovery order.
+     * The shortest way for an embedding application to see what it can call.
+     */
+    static List<NaruModelProvider> all() {
+        return all(null);
+    }
+
+    /** Every provider discoverable through {@code classLoader}, or the current one when null. */
+    static List<NaruModelProvider> all(ClassLoader classLoader) {
+        ClassLoader loader = classLoader == null
+                ? Thread.currentThread().getContextClassLoader() : classLoader;
+        return new ArrayList<>(NServiceLoader.of(NaruModelProvider.class, null, loader).loadAll(null));
+    }
 
     /**
      * The protocol that talks to {@code model}. Implementations override this; the default only
@@ -28,7 +45,9 @@ public interface NaruModelProvider extends NComponent {
         throw NaruModelLegacy.missing(this, "getProtocol");
     }
 
-    /** @deprecated use {@link #getProtocol(NaruModelConfig, NaruModelContext)} */
+    /**
+     * @deprecated use {@link #getProtocol(NaruModelConfig, NaruModelContext)}
+     */
     @Deprecated
     default NOptional<NaruModelProtocol> getProtocol(NaruModelConfig model, NaruSession session) {
         return getProtocol(model, NaruModelContext.of(session));
@@ -73,7 +92,9 @@ public interface NaruModelProvider extends NComponent {
         throw NaruModelLegacy.missing(this, "apiKey");
     }
 
-    /** @deprecated use {@link #apiKey(NaruModelContext)} */
+    /**
+     * @deprecated use {@link #apiKey(NaruModelContext)}
+     */
     @Deprecated
     default NOptional<String> apiKey(NaruSession session) {
         return apiKey(NaruModelContext.of(session));
@@ -91,13 +112,17 @@ public interface NaruModelProvider extends NComponent {
         throw NaruModelLegacy.missing(this, "findModelIds");
     }
 
-    /** @deprecated use {@link #findModelIds(NaruModelContext)} */
+    /**
+     * @deprecated use {@link #findModelIds(NaruModelContext)}
+     */
     @Deprecated
     default List<String> findModelIds(NaruSession session) {
         return findModelIds(NaruModelContext.of(session));
     }
 
-    /** Optional provider-supplied catalog metadata beyond capabilities. */
+    /**
+     * Optional provider-supplied catalog metadata beyond capabilities.
+     */
     default NaruModelInfo getModelInfo(String model, NaruModelCapabilities capabilities, NaruModelContext context) {
         if (NaruModelLegacy.overrides(getClass(), NaruModelProvider.class, "getModelInfo", String.class, NaruModelCapabilities.class, NaruSession.class)) {
             return getModelInfo(model, capabilities, NaruModelLegacy.session(context));
@@ -105,7 +130,9 @@ public interface NaruModelProvider extends NComponent {
         return new NaruModelInfo(name(), model, capabilities);
     }
 
-    /** @deprecated use {@link #getModelInfo(String, NaruModelCapabilities, NaruModelContext)} */
+    /**
+     * @deprecated use {@link #getModelInfo(String, NaruModelCapabilities, NaruModelContext)}
+     */
     @Deprecated
     default NaruModelInfo getModelInfo(String model, NaruModelCapabilities capabilities, NaruSession session) {
         return getModelInfo(model, capabilities, NaruModelContext.of(session));
@@ -126,7 +153,9 @@ public interface NaruModelProvider extends NComponent {
         return true;
     }
 
-    /** @deprecated use {@link #isAvailable(NaruModelContext)} */
+    /**
+     * @deprecated use {@link #isAvailable(NaruModelContext)}
+     */
     @Deprecated
     default boolean isAvailable(NaruSession session) {
         return isAvailable(NaruModelContext.of(session));
@@ -149,7 +178,9 @@ public interface NaruModelProvider extends NComponent {
         return null;
     }
 
-    /** @deprecated use {@link #statusMessage(NaruModelContext)} */
+    /**
+     * @deprecated use {@link #statusMessage(NaruModelContext)}
+     */
     @Deprecated
     default String statusMessage(NaruSession session) {
         return statusMessage(NaruModelContext.of(session));
@@ -173,7 +204,9 @@ public interface NaruModelProvider extends NComponent {
         return false;
     }
 
-    /** @deprecated use {@link #isLocal(NaruModelContext)} */
+    /**
+     * @deprecated use {@link #isLocal(NaruModelContext)}
+     */
     @Deprecated
     default boolean isLocal(NaruSession session) {
         return isLocal(NaruModelContext.of(session));
@@ -205,7 +238,9 @@ public interface NaruModelProvider extends NComponent {
         return NaruModelTimeouts.defaultReadTimeout(isLocal(context), hasDedicatedGpu());
     }
 
-    /** @deprecated use {@link #defaultReadTimeout(NaruModelContext)} */
+    /**
+     * @deprecated use {@link #defaultReadTimeout(NaruModelContext)}
+     */
     @Deprecated
     default NDuration defaultReadTimeout(NaruSession session) {
         return defaultReadTimeout(NaruModelContext.of(session));

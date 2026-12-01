@@ -240,7 +240,7 @@ public class ModelDelegateTool extends DefaultNaruTool {
             return "Error: Model not found : " + modelName;
         }
         NaruModelConfig oldModel = task.model();
-        task.setModel(model);
+        task.model(model);
         Map<String, NElement> env = task.context(NaruSource.values()).env();
         try {
             NaruResponse response = task.chat(model,
@@ -255,7 +255,7 @@ public class ModelDelegateTool extends DefaultNaruTool {
         } catch (Exception e) {
             return "Error calling model " + modelName + ": " + e.getMessage();
         } finally {
-            task.setModel(oldModel);
+            task.model(oldModel);
         }
     }
 }
