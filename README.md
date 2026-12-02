@@ -30,6 +30,10 @@ so far, not a limit on what the runtime can host.
 - **Tool extensions** — The repository includes filesystem, shell, web, Git, Java
   development, MCP, skills, planning, task, session, routine, budget, indexing, and
   semantic-search integrations.
+- **Model assessment** — `/assess` runs a reference coding project through a
+  model with deterministic scoring (compile, tests, hidden acceptance tests), and
+  `/assess sweep` compares several models and names the best one per difficulty
+  tier. Results include wall time, tokens, and tool use.
 - **Microkernel-style composition** — Models, directives, tools, session stores, and
   session extensions are discovered through extension points, so an embedding
   application can select its own capabilities and compose a domain-specific agent.

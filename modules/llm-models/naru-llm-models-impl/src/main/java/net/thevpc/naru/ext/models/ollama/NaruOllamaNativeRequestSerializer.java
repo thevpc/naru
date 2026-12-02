@@ -5,6 +5,7 @@ import net.thevpc.naru.api.model.*;
 import net.thevpc.naru.ext.models.NaruModelProtocolBase;
 import net.thevpc.naru.api.registry.NaruToolSchema;
 import net.thevpc.nuts.elem.*;
+import net.thevpc.nuts.util.NLiteral;
 
 import java.util.*;
 
@@ -59,8 +60,23 @@ public class NaruOllamaNativeRequestSerializer implements NaruModelRequestSerial
             body.set("tools", toolList.build());
         }
 
+        // Ollama keeps a model resident for five minutes by default, which makes a
+        // large local model reload from disk between turns. A session that knows it
+        // will keep coding can ask for a longer (or infinite) lease.
+        String keepAlive = stringConfig(context, "ollama.keepAlive");
+        if (keepAlive != null) {
+            // Ollama takes either a duration ("30m") or a number of seconds; send a
+            // bare number as a number so "-1" is not mistaken for a malformed duration.
+            Long seconds = NLiteral.of(keepAlive).asLong().orNull();
+            if (seconds != null) {
+                body.set("keep_alive", seconds);
+            } else {
+                body.set("keep_alive", keepAlive);
+            }
+        }
+
         // 3. Process Configuration Parameters (Nested inside an options block)
-        NElement options = buildNativeOptions(model);
+        NElement options = buildNativeOptions(model, context);
         if (options != null && !options.isEmpty()) {
             body.set("options", options);
         }
@@ -90,12 +106,21 @@ public class NaruOllamaNativeRequestSerializer implements NaruModelRequestSerial
                 .build();
     }
 
-    private NElement buildNativeOptions(NaruModelConfig model) {
+    private NElement buildNativeOptions(NaruModelConfig model, NaruModelContext context) {
         NObjectElementBuilder options = NElement.ofObjectBuilder();
         // Ollama truncates the prompt to its own default window (4096 tokens) when num_ctx is
         // absent, and it drops the START of the prompt: the system prompt and the task. An
         // agent prompt alone is about that size, so always ask for a usable window.
-        options.set("num_ctx", model.contextLength() != null ? model.contextLength() : DEFAULT_NUM_CTX);
+        //
+        // Precedence: the registration's contextLength, then the task/session setting
+        // ollama.numCtx, then the JVM-wide default. A 128 GB workstation can afford a much
+        // larger window than a laptop, and the per-task setting is how a session says so
+        // without rewriting the registration every time.
+        Long numCtx = model.contextLength();
+        if (numCtx == null) {
+            numCtx = longConfig(context, "ollama.numCtx");
+        }
+        options.set("num_ctx", numCtx != null ? numCtx : DEFAULT_NUM_CTX);
         if (model.temperature() != null) options.set("temperature", model.temperature());
         if (model.nucleusThreshold() != null) options.set("top_p", model.nucleusThreshold());
         if (model.candidateCount() != null) options.set("top_k", model.candidateCount());
@@ -108,6 +133,31 @@ public class NaruOllamaNativeRequestSerializer implements NaruModelRequestSerial
             options.set("stop", stopArr.build());
         }
         return options.build();
+    }
+
+    private static Long longConfig(NaruModelContext context, String key) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            NElement value = context.config(key).orNull();
+            return value == null ? null : NLiteral.of(value).asLong().orNull();
+        } catch (RuntimeException e) {
+            // a malformed setting must not break every request; fall back to the default
+            return null;
+        }
+    }
+
+    private static String stringConfig(NaruModelContext context, String key) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            NElement value = context.config(key).orNull();
+            return value == null ? null : NLiteral.of(value).asString().orNull();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private NElement messageToElement(NaruMessage m) {

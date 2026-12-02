@@ -5,6 +5,7 @@ import net.thevpc.nuts.artifact.NId;
 import net.thevpc.nuts.ext.NExtensions;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.spi.NComponent;
+import net.thevpc.nuts.util.NOptional;
 
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -43,7 +44,22 @@ import java.util.function.Supplier;
 public interface NaruWorkspaceBuilder extends NComponent {
     static NaruWorkspaceBuilder of() {
         Nuts.require();
-        return NExtensions.of(NaruWorkspaceBuilder.class);
+        NOptional<NaruWorkspaceBuilder> bySpi = NExtensions.get()
+                .flatMap(x -> x.createComponent(NaruWorkspaceBuilder.class));
+        if (bySpi.isPresent()) {
+            return bySpi.get();
+        }
+        // A nuts-packaged app runs its own dependencies in an embedded classloader that
+        // is not part of the workspace-wide extension registry, so the SPI lookup above
+        // finds nothing and `/assess` never even starts. The implementation is always
+        // next to this API at runtime; reflect over it exactly like NaruWorkspace.of().
+        try {
+            Class<?> impl = Class.forName("net.thevpc.naru.impl.engine.NaruWorkspaceBuilderImpl");
+            return (NaruWorkspaceBuilder) impl.getConstructor().newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(
+                    "no naru workspace builder implementation found on the classpath (naru-impl is missing?)", e);
+        }
     }
 
     /**

@@ -17,7 +17,8 @@
 - [1. The chain: where a value comes from](#1-the-chain-where-a-value-comes-from)
 - [2. Validated numbers: a cap you cannot break](#2-validated-numbers-a-cap-you-cannot-break)
 - [3. `naru.fs.*`: the file-tool limits](#3-narufs-the-file-tool-limits)
-- [4. Examples](#4-examples)
+- [4. `ollama.*`: local model request knobs](#4-ollama-local-model-request-knobs)
+- [5. Examples](#5-examples)
 
 ---
 
@@ -75,7 +76,33 @@ through the chain above:
 | `naru.fs.grep.maxTotalMatches` | total matches surfaced by one grep | 100 |
 | `naru.fs.grep.maxOutputChars` | characters a grep result may occupy | 15000 |
 
-## 4. Examples
+## 4. `ollama.*`: local model request knobs
+
+These keys are read when NARU builds a request for the Ollama native wire. They
+never change what a model can do; they change how much memory it is allowed to
+use and how long it stays loaded.
+
+| Key | Controls | Default |
+|-----|----------|---------|
+| `ollama.numCtx` | `num_ctx` sent to Ollama when the selected registration has no `contextLength` | 32768 |
+| `ollama.keepAlive` | `keep_alive` lease: a number of seconds, a Go duration such as `30m`, or `-1` to keep the model resident forever | Ollama's own 5 minutes |
+
+Precedence for the window is: the registration's `contextLength` (see
+[model registrations](model-registrations.md)), then `ollama.numCtx`, then the
+built-in 32768. Raising the window raises KV-cache RAM, so pick the value the
+machine can sustain, not the model's trained maximum.
+
+`ollama.keepAlive` matters most for multi-gigabyte local models: without it
+Ollama evicts the model after five idle minutes and the next turn pays the
+load time again. A workstation with enough RAM can keep one model resident for
+the whole coding session:
+
+```text
+/set ollama.numCtx=65536
+/set ollama.keepAlive=30m
+```
+
+## 5. Examples
 
 Raise the preview cap for the rest of the session (`/set` writes the session env,
 which outranks the config files for every task in the conversation):

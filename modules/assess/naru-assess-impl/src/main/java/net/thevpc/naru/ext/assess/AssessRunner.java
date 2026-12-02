@@ -23,6 +23,7 @@ import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruSessionUsageListener;
 import net.thevpc.naru.api.agent.NaruToolCallEvent;
 import net.thevpc.naru.api.agent.NaruWorkspace;
+import net.thevpc.naru.api.agent.NaruWorkspaceBuilder;
 import net.thevpc.naru.api.model.NaruModelKey;
 import net.thevpc.naru.api.model.NaruProviderRateLimitInfo;
 import net.thevpc.naru.api.task.NaruTask;
@@ -61,18 +62,25 @@ public final class AssessRunner {
         run.assetId = asset.id();
         run.startedAt = Instant.now();
         run.options = describe(options);
+        // One workspace per run, reused by every task: it opens the installed profile
+        // (and so the session store), and resolving it once keeps a multi-task run
+        // from paying that cost again per task. Each task still gets a fresh session
+        // and a fresh copy of the project.
+        NaruWorkspace workspace = newAssessmentWorkspace();
         for (AssessTask task : tasks) {
             progress.accept("▶ " + task.id() + " [" + task.tier().label() + ", cap "
                     + AssessReports.duration(options.timeoutMillis(task.tier())) + "] " + task.title());
-            AssessTaskResult r = runTask(asset, task, model, options, progress);
-            // a model stays in memory for minutes after its last call; free it before the next
-            // task (or the next model of a sweep) so large models are never resident together
-            unloadOllamaModel(model, defaultOllamaUrl());
+            AssessTaskResult r = runTask(asset, task, model, options, workspace, progress);
             run.results.add(r);
             run.endedAt = Instant.now();
             store.save(run);
             AssessReports.taskLine(r).forEach(progress);
         }
+        // A model stays in memory for minutes after its last call. Free it once this
+        // model is done so the next model of a sweep never sits next to it, but keep
+        // it across tasks: reloading an 18 GB model between tasks costs minutes and
+        // buys nothing, since each request carries its own context anyway.
+        unloadOllamaModel(model, defaultOllamaUrl());
         run.endedAt = Instant.now();
         store.save(run);
         return run;
@@ -118,8 +126,28 @@ public final class AssessRunner {
                 + ", maxSteps " + o.maxSteps;
     }
 
+    /**
+     * The workspace assessments run in. The packaged app loads every extension — including
+     * the session-store backend — into its own classloader; a bare {@code NaruWorkspace.of()}
+     * would start from the app's classpath only and fail with "no session store is
+     * available". A standalone embedder with no installed profile still gets the bare
+     * classpath workspace as a fallback.
+     */
+    private static NaruWorkspace newAssessmentWorkspace() {
+        try {
+            return NaruWorkspaceBuilder.of().build();
+        } catch (RuntimeException e) {
+            return NaruWorkspace.of();
+        }
+    }
+
     public static AssessTaskResult runTask(AssessAsset asset, AssessTask task, String model, AssessOptions options,
                                            Consumer<String> progress) {
+        return runTask(asset, task, model, options, newAssessmentWorkspace(), progress);
+    }
+
+    public static AssessTaskResult runTask(AssessAsset asset, AssessTask task, String model, AssessOptions options,
+                                           NaruWorkspace workspace, Consumer<String> progress) {
         AssessTaskResult result = new AssessTaskResult();
         result.taskId = task.id();
         result.tier = task.tier().label();
@@ -133,7 +161,7 @@ public final class AssessRunner {
             Map<String, String> baseline = AssessContext.fingerprint(dir);
 
             Probe probe = new Probe();
-            execute(task, dir, model, options, probe, result);
+            execute(task, dir, model, options, workspace, probe, result);
             result.wallMillis = System.currentTimeMillis() - t0;
             probe.copyTo(result);
 
@@ -174,12 +202,14 @@ public final class AssessRunner {
     }
 
     /** Builds the script, runs the naru session under a wall-clock cap and fills status/error. */
-    private static void execute(AssessTask task, Path dir, String model, AssessOptions options, Probe probe,
-                                AssessTaskResult result) throws InterruptedException {
+    private static void execute(AssessTask task, Path dir, String model, AssessOptions options, NaruWorkspace workspace,
+                                Probe probe, AssessTaskResult result) throws InterruptedException {
         StringBuilder script = new StringBuilder();
-        if (model.startsWith("ollama/")) {
-            script.append("/ollama serve\n");
-        }
+        // Do not start Ollama here. The assessment must use the server the user's models
+        // already live in; a NARU-spawned "ollama serve" inherits the caller's environment
+        // (often an empty ~/.ollama) instead of the system service's OLLAMA_MODELS, so the
+        // model then "does not exist" even though it is installed and listed. If the
+        // server is down, /model use fails immediately and the task is reported as such.
         script.append("/model use ").append(model).append('\n');
         if (options.thinking != null) {
             script.append("/settings model.thinking=").append(options.thinking).append('\n');
@@ -189,7 +219,6 @@ public final class AssessRunner {
         script.append("/set maxSteps = ").append(options.maxSteps).append('\n');
         script.append("/buffer on\n").append(task.prompt()).append("\n/buffer off\n");
 
-        NaruWorkspace workspace = NaruWorkspace.of();
         workspace.projectDirectory(NPath.of(dir.toString()));
         NaruSession session = workspace.newSession()
                 .interaction(probe)

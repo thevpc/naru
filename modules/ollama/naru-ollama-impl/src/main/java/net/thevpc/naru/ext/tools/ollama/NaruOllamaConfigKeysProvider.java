@@ -22,7 +22,11 @@ public class NaruOllamaConfigKeysProvider implements NaruConfigKeyProvider {
     public List<NaruConfigKey> configKeys(NaruSession session) {
         return List.of(
                 NaruConfigKey.of("ollama.url",
-                        "base url of the ollama server, e.g. http://127.0.0.1:11434")
+                        "base url of the ollama server, e.g. http://127.0.0.1:11434"),
+                NaruConfigKey.of("ollama.numCtx",
+                        "context window requested for Ollama models that set no contextLength registration"),
+                NaruConfigKey.of("ollama.keepAlive",
+                        "how long Ollama keeps a model resident: seconds, a duration such as 30m, or -1")
         );
     }
 }
