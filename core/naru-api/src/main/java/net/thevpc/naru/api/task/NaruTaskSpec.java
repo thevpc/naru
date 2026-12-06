@@ -42,6 +42,12 @@ public class NaruTaskSpec {
     private String spawnKind;
     private NaruSpawnContract contract;
     private String model;
+    /**
+     * Explicit thinking value for the child ({@code /start --thinking=off}). It is
+     * an env seed at flag precedence, so it beats a value inherited with
+     * {@code --inherit=env}; {@code default} is the revoke spelling.
+     */
+    private String thinking;
     private final Map<String, NElement> ext = new LinkedHashMap<>();
 
     /**
@@ -469,6 +475,19 @@ public class NaruTaskSpec {
 
     public NaruTaskSpec model(String model) {
         this.model = model;
+        return this;
+    }
+
+    /**
+     * Explicit thinking setting for the child. The neutral text form is stored;
+     * {@code default} means "clear/revoke", not "inherit".
+     */
+    public String thinking() {
+        return thinking;
+    }
+
+    public NaruTaskSpec thinking(String thinking) {
+        this.thinking = thinking;
         return this;
     }
 

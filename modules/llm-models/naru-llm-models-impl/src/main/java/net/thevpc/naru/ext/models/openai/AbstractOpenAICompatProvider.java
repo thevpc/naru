@@ -6,8 +6,13 @@ import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelProtocol;
 import net.thevpc.naru.api.model.NaruModelTimeouts;
+import net.thevpc.naru.api.model.NaruThinkingCapability;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
+import net.thevpc.naru.api.model.NaruThinkingPresets;
 import net.thevpc.naru.ext.models.anthropic.NaruModelProtocolAnthropicCompat;
+import net.thevpc.naru.ext.models.thinking.NaruOpenAiThinkingWire;
+import net.thevpc.naru.ext.models.thinking.NaruThinkingWire;
+import net.thevpc.naru.ext.models.thinking.NaruThinkingWireRegistry;
 import net.thevpc.naru.ext.models.gemini.NaruModelProtocolGeminiNative;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementReader;
@@ -129,7 +134,9 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
                     capabilities, resolvedBaseUrl(context, protocolId), isLocal(context), defaultReadTimeout(context));
         }
         return new NaruModelProtocolOpenAICompat(this, model, name(), resolvedChatPath(context),
-                capabilities, resolvedBaseUrl(context, protocolId), isLocal(context), defaultReadTimeout(context));
+                capabilities, resolvedBaseUrl(context, protocolId), isLocal(context), defaultReadTimeout(context),
+                new NaruOpenAiRequestSerializer(thinkingWire(model, context),
+                        requiresReasoningContent(model == null ? null : model.model())));
     }
 
     /**
@@ -149,7 +156,49 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
     protected NaruModelProtocol createDefaultProtocol(NaruModelConfig model, NaruModelCapabilities capabilities, NaruModelContext context) {
         return new NaruModelProtocolOpenAICompat(this, model, name(),
                 configValue("chatPath", context).orElse(chatPath()),
-                capabilities, resolvedBaseUrl(context, defaultProtocol()), isLocal(context), defaultReadTimeout(context));
+                capabilities, resolvedBaseUrl(context, defaultProtocol()), isLocal(context), defaultReadTimeout(context),
+                new NaruOpenAiRequestSerializer(thinkingWire(model, context),
+                        requiresReasoningContent(model == null ? null : model.model())));
+    }
+
+    /**
+     * The thinking wire this provider type speaks. The generic base is OpenAI's
+     * {@code reasoning_effort}; a provider with a different dialect overrides
+     * this, which is how OpenRouter's {@code reasoning} object and Qwen's
+     * {@code enable_thinking} stay out of the generic serializer.
+     */
+    /**
+     * Whether this provider requires previous assistant {@code reasoning_content}
+     * to be replayed. DeepSeek and Kimi document a 400 when a tool-carrying request
+     * drops it. OpenAI-family endpoints do not; sending an unknown message field to
+     * them is avoided.
+     */
+    protected boolean requiresReasoningContent(String model) {
+        String type = type() == null ? "" : type().toLowerCase(java.util.Locale.ROOT);
+        return type.equals("deepseek") || type.equals("kimi")
+                || (type.equals("nvidia") && model != null && model.toLowerCase(java.util.Locale.ROOT).contains("deepseek"));
+    }
+
+    protected NaruThinkingWire thinkingWire(NaruModelConfig model, NaruModelContext context) {
+        NaruThinkingCapability declared = declaredThinkingCapability(context).orNull();
+        String wire = declared == null ? null : declared.wire();
+        if (wire == null) {
+            String protocol = configValue("protocol", context).orNull();
+            NaruThinkingPresets.Match preset = "custom".equalsIgnoreCase(type()) && protocol != null
+                    ? NaruThinkingPresets.forModel(protocol, model == null ? null : model.model())
+                    : NaruThinkingPresets.forModel(type(), model == null ? null : model.model());
+            if (preset == null && protocol != null) {
+                preset = NaruThinkingPresets.forModel(protocol,
+                        model == null ? null : model.model());
+            }
+            // "none" in the table means "no verified adapter"; an explicit
+            // --thinking=levels on such a provider must still use the generic
+            // OpenAI wire rather than silently sending nothing.
+            if (preset != null && !"none".equalsIgnoreCase(preset.wire())) {
+                wire = preset.wire();
+            }
+        }
+        return wire == null ? NaruOpenAiThinkingWire.INSTANCE : NaruThinkingWireRegistry.of(wire);
     }
 
     /**
@@ -226,7 +275,8 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
         if (!model.provider().equals(name())) {
             return NOptional.ofNamedEmpty(NMsg.ofC("protocol for %s", model));
         }
-        NaruModelCapabilities capabilities = applyCapabilityOverrides(resolveCapabilities(model.model(), context), context);
+        NaruModelCapabilities capabilities = applyCapabilityOverrides(
+                resolveCapabilities(model.model(), context), model.model(), context);
         return NOptional.of(protocols.computeIfAbsent(model,
                 k -> createProtocol(model, capabilities, context)));
     }
@@ -242,18 +292,72 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
      * generic {@code custom} type already read this key; the override makes the
      * same knob work on every OpenAI-compatible cloud provider.
      */
-    protected NaruModelCapabilities applyCapabilityOverrides(NaruModelCapabilities capabilities, NaruModelContext context) {
+    protected NaruModelCapabilities applyCapabilityOverrides(NaruModelCapabilities capabilities,
+                                                             String modelName,
+                                                             NaruModelContext context) {
         if (capabilities == null) {
             return null;
         }
         Boolean tools = configValue("tools", context)
                 .flatMap(x -> NLiteral.of(x).asBoolean()).orNull();
-        if (tools == null || tools == capabilities.isTools()) {
+        NaruThinkingCapability declared = declaredThinkingCapability(context).orNull();
+        NaruThinkingCapability thinking = declared;
+        if (thinking == null && "ollama".equalsIgnoreCase(type())) {
+            // Ollama's /api/show reports the exact values the model accepts, which
+            // is more precise than any preset. A plain toggle is the only shape the
+            // legacy array can report, so keep the preset's gpt-oss level default
+            // in that case.
+            NaruThinkingCapability detected = capabilities.thinkingCapability();
+            if (detected.depthKind() == NaruThinkingCapability.DepthKind.LADDER
+                    || detected.depthKind() == NaruThinkingCapability.DepthKind.BUDGET) {
+                thinking = detected;
+            }
+        }
+        if (thinking == null) {
+            String protocol = configValue("protocol", context).orNull();
+            NaruThinkingPresets.Match preset = "custom".equalsIgnoreCase(type()) && protocol != null
+                    ? NaruThinkingPresets.forModel(protocol, modelName)
+                    : NaruThinkingPresets.forModel(type(), modelName);
+            if (preset == null && protocol != null) {
+                preset = NaruThinkingPresets.forModel(protocol, modelName);
+            }
+            if (preset != null) {
+                thinking = preset.capability().withWire(preset.wire());
+            }
+        }
+        if (thinking == null) {
+            thinking = capabilities.thinkingCapability();
+        }
+        if (thinking.thinkingKind() == NaruThinkingCapability.ThinkingKind.NONE
+                && thinking.depthKind() == NaruThinkingCapability.DepthKind.NONE
+                && thinking.reasoning() == NaruThinkingCapability.Reasoning.NEVER
+                && capabilities.isThinking()) {
+            // A provider inference says the model reasons but the preset table
+            // says there is no control: keep the reasoning fact, not just the
+            // control fact. DeepSeek-R1/Colibri are the cases.
+            thinking = NaruThinkingCapability.builder()
+                    .reasoning(NaruThinkingCapability.Reasoning.ALWAYS)
+                    .thinksByDefault(true)
+                    .canDisable(false)
+                    .exposure(thinking.exposure())
+                    .build();
+        }
+        // "The model thinks" and "the model's thinking can be controlled" are
+        // different facts. An explicit `--thinking=none` says the model does not
+        // think; an unverified preset says it may think but NARU sends no control,
+        // so the existing capability must keep its say (DeepSeek-R1 is the case).
+        boolean thinks = declared != null ? declared.isThinking() : capabilities.isThinking();
+        boolean sameTools = tools == null || tools == capabilities.isTools();
+        if (sameTools && thinking.equals(capabilities.thinkingCapability())
+                && thinks == capabilities.isThinking()) {
             return capabilities;
         }
+        boolean effectiveTools = tools == null ? capabilities.isTools() : tools;
         return new NaruModelCapabilitiesImpl(
-                capabilities.isVision(), tools, capabilities.isThinking(), capabilities.isEmbedding(),
-                capabilities.contextLength(), capabilities.cachingMode(), capabilities.isStreaming());
+                capabilities.isVision(), effectiveTools, thinks,
+                capabilities.isEmbedding(),
+                capabilities.contextLength(), capabilities.cachingMode(), capabilities.isStreaming(),
+                capabilities.isFree(), capabilities.isLocal(), thinking);
     }
 
     public boolean isApiKeySet(NaruModelContext context){

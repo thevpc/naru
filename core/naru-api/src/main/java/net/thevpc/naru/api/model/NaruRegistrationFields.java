@@ -215,6 +215,22 @@ public final class NaruRegistrationFields {
     public static final Field<NElement> THINKING_TAGS = field("thinkingTags", Group.BEHAVIOUR, Kind.RAW,
             false, false, List.of(), NaruModelRegistration::rawThinkingTags,
             NaruModelRegistration.Builder::thinkingTags);
+    /**
+     * The model's adapter-level thinking control declaration:
+     * {@code none}, {@code toggle}, {@code modes:a,b[:default]},
+     * {@code ladder:a,b,c[:default]} or {@code budget:min-max[:default][:dynamic]},
+     * followed by {@code ;reasoning=...}, {@code ;cannot-disable},
+     * {@code ;thinks-by-default}, {@code ;scope=whole}, {@code ;none-is-off},
+     * {@code ;wire=...} and {@code ;map=minimal=low,...}.
+     */
+    public static final Field<String> THINKING_CAPABILITY = field("thinkingCapability", Group.BEHAVIOUR, Kind.TEXT,
+            false, false, List.of(), NaruModelRegistration::rawThinkingCapability,
+            NaruModelRegistration.Builder::thinkingCapability);
+
+    /** Portable default setting for this registration ({@code default}, {@code off}, rank, budget, native). */
+    public static final Field<String> THINKING_DEFAULT = field("thinkingDefault", Group.BEHAVIOUR, Kind.TEXT,
+            false, false, List.of(), NaruModelRegistration::rawThinkingDefault,
+            NaruModelRegistration.Builder::thinkingDefault);
     public static final Field<Boolean> TOOLS = field("tools", Group.BEHAVIOUR, Kind.BOOL, false, false,
             List.of(), NaruModelRegistration::rawTools, NaruModelRegistration.Builder::tools);
     public static final Field<Boolean> PROBE = field("probe", Group.BEHAVIOUR, Kind.BOOL, false, false,
@@ -245,7 +261,7 @@ public final class NaruRegistrationFields {
             URL, API_KEY, CHAT_PATH,
             MODEL, MODELS,
             TEMPERATURE, CONTEXT_LENGTH, MAX_TOKENS, NUCLEUS_THRESHOLD, CANDIDATE_COUNT, STOP,
-            THINKING_TAGS, TOOLS, PROBE, ENABLED, FREE, LOCAL,
+            THINKING_TAGS, THINKING_CAPABILITY, THINKING_DEFAULT, TOOLS, PROBE, ENABLED, FREE, LOCAL,
             TIMEOUT, READ_TIMEOUT, CONNECT_TIMEOUT, RETRY_PERIOD, MAX_RETRIES);
 
     private static final List<String> BOOLEAN_VALUES = List.of("true", "false");
@@ -302,6 +318,9 @@ public final class NaruRegistrationFields {
         if (field == PROTOCOL || field == PROVIDER) {
             // an id the session's registry owns, not a fixed vocabulary: the host supplies it
             return List.of();
+        }
+        if (field == THINKING_CAPABILITY) {
+            return List.of("none", "toggle", "levels:", "budget:");
         }
         return field.kind == Kind.BOOL ? BOOLEAN_VALUES : List.of();
     }

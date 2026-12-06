@@ -162,6 +162,11 @@ public class NaruGeminiNativeRequestSerializer implements NaruCacheAwareRequestS
             genConfig.set("stopSequences", stopArr.build());
             hasConfig = true;
         }
+        NElement thinkingConfig = thinkingConfig(request);
+        if (thinkingConfig != null) {
+            genConfig.set("thinkingConfig", thinkingConfig);
+            hasConfig = true;
+        }
         if (!hasConfig) {
             // Gemini rejects a generationConfig with no recognisable fields
             genConfig.set("maxOutputTokens", DEFAULT_MAX_OUTPUT_TOKENS);
@@ -169,6 +174,50 @@ public class NaruGeminiNativeRequestSerializer implements NaruCacheAwareRequestS
         body.set("generationConfig", genConfig.build());
 
         return body.build();
+    }
+
+    /**
+     * Native Gemini thinking control. Gemini 2.5 takes
+     * {@code thinkingBudget} ({@code 0} off, {@code -1} dynamic); Gemini 3 and
+     * later take {@code thinkingLevel}. The resolved capability kind decides,
+     * not the model name, because a registration may declare either.
+     */
+    private static NElement thinkingConfig(NaruModelRequest request) {
+        NaruThinkingResolution resolution = request.thinkingResolution();
+        if (resolution == null || resolution.hasError()) {
+            return null;
+        }
+        NaruThinkingRequest r = resolution.request();
+        if (r.thinkingType() == NaruThinkingRequest.ThinkingType.DISABLED) {
+            return null;
+        }
+        NObjectElementBuilder cfg = NElement.ofObjectBuilder();
+        boolean includeThoughts = true;
+        switch (r.depthType()) {
+            case LEVEL:
+                cfg.set("thinkingLevel", r.level());
+                includeThoughts = !"off".equalsIgnoreCase(r.level())
+                        && !"none".equalsIgnoreCase(r.level());
+                break;
+            case BUDGET:
+                cfg.set("thinkingBudget", r.budget());
+                includeThoughts = r.budget() != 0;
+                break;
+            case NONE_SENT:
+            default:
+                if (r.thinkingType() == NaruThinkingRequest.ThinkingType.MODE
+                        || r.thinkingType() == NaruThinkingRequest.ThinkingType.ENABLED) {
+                    String level = resolution.capability().defaultLevel();
+                    if (level != null) {
+                        cfg.set("thinkingLevel", level);
+                    }
+                } else {
+                    return null;
+                }
+                break;
+        }
+        cfg.set("includeThoughts", includeThoughts);
+        return cfg.build();
     }
 
     private static void addTextPart(List<NElement> into, String text) {

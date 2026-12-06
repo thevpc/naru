@@ -376,6 +376,31 @@ public interface NaruTask extends NToElement {
     /** Selects the model this task talks through; returns this task, like the other fluent setters. */
     NaruTask model(NaruModelConfig model);
 
+    /**
+     * The thinking setting effective for this task, in neutral form. Read-only;
+     * use {@link #thinking(NaruThinkingSetting)} to change it.
+     */
+    default NaruThinkingSetting thinkingSetting() {
+        return NaruThinkingConfig.findSetting(this).orElse(NaruThinkingSetting.DEFAULT);
+    }
+
+    /**
+     * The single mutation path for this task's thinking override.
+     *
+     * <p>Every caller — the {@code /thinking} directive, the desktop control, an
+     * embedded program — must use this method. It validates against the current
+     * model, persists, and publishes
+     * {@link net.thevpc.naru.api.scheduler.NaruEvent#THINKING_CHANGED}. A value
+     * equal to the current one is a no-op: nothing is written and nothing is
+     * published.
+     *
+     * @return the resolution that was applied (or the strict-policy error that
+     * prevented it)
+     */
+    default NaruThinkingResolution thinking(NaruThinkingSetting setting) {
+        return NaruThinkingSupport.set(this, setting);
+    }
+
     int trimHistory(int count);
 
     NaruTask kill();

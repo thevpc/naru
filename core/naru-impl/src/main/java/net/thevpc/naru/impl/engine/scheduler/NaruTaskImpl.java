@@ -2136,8 +2136,17 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
 
     @Override
     public NaruTask model(NaruModelConfig model) {
+        NaruModelConfig old = this.model;
         this.model = model;
         fireChanged();
+        // A model switch re-resolves the existing setting against the new
+        // capability. The event is published without a resolution because the
+        // capability lookup can be network-bound; the first call (or /thinking)
+        // reports any warning once the real capability is known.
+        boolean changed = old == null ? model != null : !old.equals(model);
+        if (changed) {
+            net.thevpc.naru.api.model.NaruThinkingSupport.publishModelChanged(this);
+        }
         return this;
     }
 

@@ -121,6 +121,15 @@ public interface NaruModelProvider extends NComponent {
     }
 
     /**
+     * Capabilities already discovered for this model, without touching the
+     * network. Used by the single thinking-capability lookup so a model switch can
+     * resolve from cache immediately. Default: nothing cached.
+     */
+    default NOptional<NaruModelCapabilities> cachedCapabilities(String model, NaruModelContext context) {
+        return NOptional.ofNamedEmpty("cached capabilities for " + model);
+    }
+
+    /**
      * Optional provider-supplied catalog metadata beyond capabilities.
      */
     default NaruModelInfo getModelInfo(String model, NaruModelCapabilities capabilities, NaruModelContext context) {

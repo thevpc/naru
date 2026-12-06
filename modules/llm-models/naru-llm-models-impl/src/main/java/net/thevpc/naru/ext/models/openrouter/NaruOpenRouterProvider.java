@@ -9,6 +9,7 @@ import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
 import net.thevpc.naru.ext.models.openai.AbstractOpenAICompatProvider;
 import net.thevpc.naru.ext.models.openai.NaruModelProtocolOpenAICompat;
+import net.thevpc.naru.ext.models.openai.NaruOpenAiRequestSerializer;
 import net.thevpc.nuts.elem.*;
 import net.thevpc.nuts.net.NHttpClient;
 import net.thevpc.nuts.net.NHttpRequest;
@@ -269,7 +270,13 @@ public class NaruOpenRouterProvider extends AbstractOpenAICompatProvider {
     }
 
     @Override
-    public NaruModelCapabilities resolveCapabilities(String modelName, NaruModelContext context) {
+    public NOptional<NaruModelCapabilities> cachedCapabilities(String model, NaruModelContext context) {
+        NaruModelCapabilities c = model == null ? null : cachedCapabilities.get(model);
+        return c == null ? NOptional.ofNamedEmpty("cached capabilities for " + model) : NOptional.of(c);
+    }
+
+    @Override
+    protected NaruModelCapabilities resolveCapabilities(String modelName, NaruModelContext context) {
         NaruModelCapabilities cached = cachedCapabilities.get(modelName);
         if (cached != null) {
             return cached;
@@ -296,7 +303,9 @@ public class NaruOpenRouterProvider extends AbstractOpenAICompatProvider {
         }
 
         NaruOpenRouterProtocol(NaruOpenRouterProvider provider, NaruModelConfig model, String configPrefix, NaruModelCapabilities capabilities, boolean local, NDuration defaultReadTimeout) {
-            super(provider, model, configPrefix, "chat/completions", capabilities, DEFAULT_BASE_URL, local, defaultReadTimeout);
+            super(provider, model, configPrefix, "chat/completions", capabilities, DEFAULT_BASE_URL, local, defaultReadTimeout,
+                    new NaruOpenAiRequestSerializer(
+                            net.thevpc.naru.ext.models.thinking.NaruOpenRouterThinkingWire.INSTANCE));
         }
 
         @Override

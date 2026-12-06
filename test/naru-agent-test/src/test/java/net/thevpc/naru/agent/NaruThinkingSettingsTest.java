@@ -4,8 +4,17 @@ import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruTaskConfig;
 import net.thevpc.naru.api.agent.NaruVisibility;
+import net.thevpc.naru.api.model.NaruModelConfig;
+import net.thevpc.naru.api.model.NaruModelRegistration;
+import net.thevpc.naru.api.model.NaruThinkingCapability;
 import net.thevpc.naru.api.model.NaruThinkingConfig;
+import net.thevpc.naru.api.model.NaruThinkingRank;
+import net.thevpc.naru.api.model.NaruThinkingResolution;
+import net.thevpc.naru.api.model.NaruThinkingSetting;
+import net.thevpc.naru.api.model.NaruThinkingSupport;
 import net.thevpc.naru.api.model.NaruToolDefinition;
+import net.thevpc.naru.api.scheduler.NaruEvent;
+import net.thevpc.naru.api.spawn.NaruSpawnInherit;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.naru.impl.interaction.NaruStreamInteraction;
@@ -22,6 +31,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -87,6 +97,7 @@ public class NaruThinkingSettingsTest {
             }
         }
         session = agent.newSession()
+                .sessionDir(folder)
                 .interaction(new NaruStreamInteraction(o -> {
                 }, request -> {
                 }))
@@ -200,6 +211,294 @@ public class NaruThinkingSettingsTest {
         assertEquals("maybe", NaruTaskConfig.toText(
                         task.session().getProjectEnv("model.thinking").orNull()),
                 "the literal the user typed is what should be stored");
+    }
+
+    // ── the neutral directive, precedence, persistence and events ───────────
+
+    @Test
+    public void theThinkingDirectiveSetsTheNeutralSetting() {
+        NaruTask task = runScript("/thinking off");
+        assertEquals(NaruThinkingSetting.OFF, NaruThinkingSupport.setting(task));
+        assertEquals("off", NaruTaskConfig.toText(
+                task.getTaskEnv(NaruThinkingConfig.THINKING_KEY, false).orNull()));
+    }
+
+    @Test
+    public void taskOverrideBeatsSessionDefaultAndResetUncoversIt() {
+        NaruTask task = runScript(
+                "/thinking --session off",
+                "/thinking high");
+        assertEquals(NaruThinkingSetting.rank(NaruThinkingRank.HIGH), NaruThinkingSupport.setting(task));
+        assertEquals("task", NaruThinkingSupport.source(task));
+
+        NaruTask afterReset = runScript(
+                "/thinking --session off",
+                "/thinking high",
+                "/thinking --reset");
+        assertEquals(NaruThinkingSetting.OFF, NaruThinkingSupport.setting(afterReset));
+        assertEquals("session", NaruThinkingSupport.source(afterReset),
+                "reset must fall back to the session default, not to the provider default");
+    }
+
+    @Test
+    public void anInvalidDirectiveValueLeavesTheSettingAlone() {
+        NaruTask task = runScript("/thinking -5");
+        assertEquals(NaruThinkingSetting.DEFAULT, NaruThinkingSupport.setting(task),
+                "a malformed value must be reported, not stored as a level or a budget");
+    }
+
+    @Test
+    public void aRealChangePublishesOneEventAndANoOpPublishesNone() {
+        List<NaruEvent> events = new java.util.ArrayList<>();
+        NaruWorkspace workspace = NaruWorkspace.of();
+        workspace.projectDirectory(NPath.ofTempFolder("naru-thinking-events"));
+        session = workspace.newSession()
+                .interaction(new NaruStreamInteraction(o -> {
+                }, request -> {
+                }))
+                .interactive()
+                .task(NaruTaskSpec.of().statements("/print 0").name("host"))
+                .sessionListener(new net.thevpc.naru.api.agent.NaruSessionListener() {
+                    @Override
+                    public void onEventAppended(NaruEvent e) {
+                        if (NaruEvent.THINKING_CHANGED.equals(e.name())) {
+                            events.add(e);
+                        }
+                    }
+
+                    @Override
+                    public void sessionStarted(NaruSession s) {
+                    }
+
+                    @Override
+                    public void sessionStopped(NaruSession s) {
+                    }
+
+                    @Override
+                    public void onSessionReloaded(NaruSession s) {
+                    }
+                })
+                .build();
+        session.run();
+        NaruTask task = session.run(NaruTaskSpec.of().statements(
+                "/thinking off",
+                "/thinking --session high").resolveName());
+        task.await();
+        assertEquals(2, events.size(), "one task change and one session change");
+
+        long before = events.size();
+        task.thinking(NaruThinkingSetting.OFF);
+        assertEquals(before, events.size(), "setting the same value again must publish nothing");
+    }
+
+    @Test
+    public void taskSettingSurvivesSaveAndRestore() {
+        runScript("/print 1");
+        NaruTask task = session.newTask(NaruTaskSpec.of()
+                .statements("/print 1").name("thinking-persist"));
+        long id = task.id();
+        task.thinking(NaruThinkingSetting.rank(NaruThinkingRank.HIGH));
+        session.save();
+        session.restoreFromStore();
+        NaruTask reloaded = session.findTask(id).get();
+        assertEquals(NaruThinkingSetting.rank(NaruThinkingRank.HIGH), NaruThinkingSupport.setting(reloaded));
+
+        // absent means default, not a lost value
+        NaruTask fresh = session.findTask(id).get();
+        fresh.thinking(NaruThinkingSetting.DEFAULT);
+        session.save();
+        session.restoreFromStore();
+        assertEquals(NaruThinkingSetting.DEFAULT,
+                NaruThinkingSupport.setting(session.findTask(id).get()));
+    }
+
+    @Test
+    public void sessionDefaultSurvivesSaveAndRestore() {
+        NaruTask task = runScript("/print 1");
+        task.session().thinking(NaruThinkingSetting.OFF);
+        session.save();
+        session.restoreFromStore();
+        assertEquals(NaruThinkingSetting.OFF, session.thinkingSetting());
+    }
+
+    @Test
+    public void spawnInheritAddAndRevoke() {
+        runScript("/print 1");
+        // the completed request task is no longer the session's live parent; the
+        // resident interactive task is, and that is what a real /start inherits
+        NaruTask parent = session.tasks().stream()
+                .filter(t -> !t.isCompleted()).findFirst().orElseThrow(
+                        () -> new AssertionError("no live task to spawn from"));
+        parent.thinking(NaruThinkingSetting.OFF);
+
+        NaruTask inherited = session.newTask(NaruTaskSpec.of()
+                .parentId(parent.id())
+                .inherit(NaruSpawnInherit.ENV));
+        assertEquals("off", NaruTaskConfig.toText(
+                inherited.getTaskEnv(NaruThinkingConfig.THINKING_KEY, false).orNull()));
+
+        NaruTask overridden = session.newTask(NaruTaskSpec.of()
+                .parentId(parent.id())
+                .inherit(NaruSpawnInherit.ENV)
+                .thinking(NaruThinkingSetting.rank(NaruThinkingRank.HIGH).format()));
+        assertEquals("high", NaruTaskConfig.toText(
+                overridden.getTaskEnv(NaruThinkingConfig.THINKING_KEY, false).orNull()),
+                "an explicit --thinking must beat an inherited env snapshot");
+
+        NaruTask revoked = session.newTask(NaruTaskSpec.of()
+                .parentId(parent.id())
+                .inherit(NaruSpawnInherit.ENV)
+                .thinking(NaruThinkingSetting.DEFAULT.format()));
+        assertFalse(revoked.getTaskEnv(NaruThinkingConfig.THINKING_KEY, false).isPresent(),
+                "--thinking=default revokes the inherited value");
+    }
+
+    // ── model registration default, central validation, lookup and switch ─────
+
+    @Test
+    public void registrationDefaultFillsTheMissingPrecedenceRow() {
+        runScript("/print 1");
+        session.putRegistration(NaruModelRegistration.builder("md")
+                .provider("ollama").model("private-model")
+                .thinkingCapability("toggle;reasoning=optional;thinks-by-default")
+                .thinkingDefault("off")
+                .build());
+        NaruTask task = session.newTask(NaruTaskSpec.of()
+                .statements("/print 1").name("model-default"));
+        task.model(new NaruModelConfig("md", "private-model"));
+
+        assertEquals(NaruThinkingSetting.OFF, NaruThinkingSupport.setting(task));
+        assertEquals("model default", NaruThinkingSupport.source(task));
+
+        // session is above model default in the documented chain
+        session.thinking(NaruThinkingSetting.rank(NaruThinkingRank.HIGH));
+        assertEquals(NaruThinkingSetting.rank(NaruThinkingRank.HIGH), NaruThinkingSupport.setting(task));
+        assertEquals("session", NaruThinkingSupport.source(task));
+    }
+
+    @Test
+    public void anUnknownLevelIsAnInputErrorForTheProgrammaticSetterAndDirective() {
+        runScript("/print 1");
+        session.putRegistration(NaruModelRegistration.builder("lv")
+                .provider("ollama").model("level-model")
+                .thinkingCapability("none;depth=ladder:low,high:high;reasoning=optional")
+                .build());
+        NaruTask task = session.newTask(NaruTaskSpec.of()
+                .statements("/print 1").name("level-model-task"));
+        task.model(new NaruModelConfig("lv", "level-model"));
+
+        NaruThinkingResolution programmatic = task.thinking(NaruThinkingSetting.nativeValue("turbo"));
+        assertTrue(programmatic.hasError());
+        assertTrue(programmatic.error().contains("low"));
+        assertTrue(programmatic.error().contains("high"));
+        assertEquals(NaruThinkingSetting.DEFAULT, NaruThinkingSupport.setting(task));
+
+        task.invokeDirective("/thinking turbo");
+        assertEquals(NaruThinkingSetting.DEFAULT, NaruThinkingSupport.setting(task),
+                "the directive must use the same central validation");
+
+        NaruThinkingResolution sessionResult = session.thinking(NaruThinkingSetting.nativeValue("turbo"));
+        assertTrue(sessionResult.hasError(), "the session setter uses the same validation");
+        assertEquals(NaruThinkingSetting.DEFAULT, session.thinkingSetting());
+
+        assertEquals(NaruThinkingSetting.rank(NaruThinkingRank.HIGH),
+                task.thinking(NaruThinkingSetting.rank(NaruThinkingRank.HIGH)).setting());
+    }
+
+    @Test
+    public void modelSwitchWithACachedCapabilityPublishesAResolutionImmediately() {
+        List<NaruEvent> events = new java.util.ArrayList<>();
+        NaruTask task = runScriptWithThinkingEvents(events, "/print 1");
+        session.putRegistration(NaruModelRegistration.builder("cached")
+                .provider("ollama").model("cached-model")
+                .thinkingCapability("none;depth=ladder:low,high:high;reasoning=optional")
+                .build());
+        // a value that will not fit the new model, stored without going through set()
+        task.setTaskEnv(NaruThinkingConfig.THINKING_KEY, NElement.ofString("turbo"));
+        events.clear();
+        task.model(new NaruModelConfig("cached", "cached-model"));
+
+        assertEquals(1, events.size(), "a cached capability needs no probe");
+        assertEquals(NElement.ofString("default"),
+                events.get(0).payload("new"));
+        assertTrue(events.get(0).payload("warnings").toString().contains("turbo"));
+    }
+
+    @Test
+    public void modelSwitchWithoutACachedCapabilityPublishesTwiceAndWarnsOnce() throws Exception {
+        List<NaruEvent> events = new java.util.ArrayList<>();
+        NaruTask task = runScriptWithThinkingEvents(events, "/print 1");
+        task.thinking(NaruThinkingSetting.rank(NaruThinkingRank.HIGH));
+        events.clear();
+        task.model(new NaruModelConfig("openai", "unknown-model"));
+
+        long deadline = System.currentTimeMillis() + 5000;
+        while (events.size() < 2 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25);
+        }
+        assertEquals(2, events.size(), "the lightweight event then the probed resolution");
+        assertEquals(Boolean.TRUE, events.get(0).payload("pending").asBooleanValue().orElse(null));
+        assertNull(events.get(1).payload("pending"));
+        long warningEvents = events.stream()
+                .filter(e -> e.payload("warnings") != null
+                        && e.payload("warnings").toString().contains("no thinking depth"))
+                .count();
+        assertEquals(1, warningEvents, "the same change must not warn twice");
+    }
+
+    @Test
+    public void uiLookupAndResolverSeeTheSameCapabilityAfterAModelSwitch() {
+        runScript("/print 1");
+        session.putRegistration(NaruModelRegistration.builder("same")
+                .provider("ollama").model("same-model")
+                .thinkingCapability("none;depth=ladder:low,high:high;reasoning=optional")
+                .build());
+        NaruTask task = session.newTask(NaruTaskSpec.of()
+                .statements("/print 1").name("same-capability"));
+        task.model(new NaruModelConfig("same", "same-model"));
+
+        NaruThinkingCapability viaSupport = NaruThinkingSupport.capability(task);
+        NaruThinkingCapability viaLookup = NaruThinkingSupport.lookup(
+                session, task.model(), false).capability();
+        assertEquals(viaSupport, viaLookup);
+        assertEquals(NaruThinkingCapability.DepthKind.LADDER, viaSupport.depthKind());
+    }
+
+    private NaruTask runScriptWithThinkingEvents(List<NaruEvent> events, String... statements) {
+        NaruWorkspace workspace = NaruWorkspace.of();
+        workspace.projectDirectory(NPath.ofTempFolder("naru-thinking-switch"));
+        session = workspace.newSession()
+                .sessionDir(folder)
+                .interaction(new NaruStreamInteraction(o -> {
+                }, request -> {
+                }))
+                .interactive()
+                .task(NaruTaskSpec.of().statements("/print 0").name("host"))
+                .sessionListener(new net.thevpc.naru.api.agent.NaruSessionListener() {
+                    @Override
+                    public void onEventAppended(NaruEvent e) {
+                        if (NaruEvent.THINKING_CHANGED.equals(e.name())) {
+                            events.add(e);
+                        }
+                    }
+
+                    @Override
+                    public void sessionStarted(NaruSession s) {
+                    }
+
+                    @Override
+                    public void sessionStopped(NaruSession s) {
+                    }
+
+                    @Override
+                    public void onSessionReloaded(NaruSession s) {
+                    }
+                })
+                .build();
+        session.run();
+        NaruTask task = session.run(NaruTaskSpec.of().statements(statements).resolveName());
+        task.await();
+        return task;
     }
 
     // ── the think tool follows the setting ──────────────────────────────────

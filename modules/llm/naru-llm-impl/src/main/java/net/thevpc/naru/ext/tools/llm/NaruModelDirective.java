@@ -129,7 +129,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
             }
         });
         register(new AbstractSubCommand("add", NText.ofPlain("create or update a model registration"),
-                new SubCommandHelp(NText.of("<id> --provider=<type> [--protocol=<wire>] [--url=…] [--model=<id>|--models=a,b] [--apiKey=sk-…|$VAR] [--temperature=… --contextLength=…] [--scope=project|user] | <id> --protocol=<wire> --url=… --models=a,b [--apiKey=…]"), NText.ofPlain("register an instance of a built-in provider type, or a generic endpoint speaking a wire protocol; with an existing id, merges the given parameters into it. --scope=user writes the machine-wide config every project then inherits"))
+                new SubCommandHelp(NText.of("<id> --provider=<type> [--protocol=<wire>] [--url=…] [--model=<id>|--models=a,b] [--apiKey=sk-…|$VAR] [--temperature=… --contextLength=…] [--thinking-capability=none|toggle|modes:a,b[:default]|ladder:a,b[:default]|budget:min-max[:default][;modifiers]] [--thinking-default=<value>] [--scope=project|user] | <id> --protocol=<wire> --url=… --models=a,b [--apiKey=…]"), NText.ofPlain("register an instance of a built-in provider type, or a generic endpoint speaking a wire protocol; with an existing id, merges the given parameters into it. --thinking-capability declares the adapter control shape, --thinking-default sets the model-level default portable setting. --scope=user writes the machine-wide config every project then inherits"))
         ) {
             @Override
             public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {

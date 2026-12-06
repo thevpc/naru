@@ -198,7 +198,9 @@ public class NaruSessionHandleTurnTest {
     }
 
     private static void awaitUnloaded(String id) throws InterruptedException {
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        // The eviction test uses a 30-second keep-alive; waiting exactly as long
+        // as the timer races it under load. Leave headroom for the scheduler.
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
         while (NaruSessionHandleImpl.isLive(id) && System.nanoTime() < until) {
             Thread.sleep(10);
         }

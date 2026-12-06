@@ -180,6 +180,25 @@ public abstract class AbstractNaruModelProvider implements NaruModelProvider {
         return configValue(key, NaruModelContext.of(session));
     }
 
+    /**
+     * The thinking control this instance declares through
+     * {@code --thinking=...}, or empty when the provider's model preset decides.
+     * A malformed declaration has already been rejected at write time; if one
+     * reaches here (an env override, an old file), it is reported as absent rather
+     * than guessed at.
+     */
+    protected NOptional<NaruThinkingCapability> declaredThinkingCapability(NaruModelContext context) {
+        NOptional<String> value = configValue("thinking", context);
+        if (value == null || !value.isPresent() || NBlankable.isBlank(value.orNull())) {
+            return NOptional.ofNamedEmpty("thinking");
+        }
+        try {
+            return NOptional.of(NaruThinkingCapability.parse(value.get()));
+        } catch (RuntimeException e) {
+            return NOptional.ofNamedEmpty("thinking");
+        }
+    }
+
     public NOptional<String> configValue(String key, NaruModelContext context) {
         if (key != null) {
             String own = params.get(key);

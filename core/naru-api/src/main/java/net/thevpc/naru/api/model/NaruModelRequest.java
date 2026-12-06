@@ -19,6 +19,13 @@ public class NaruModelRequest {
      * keeps working: caching support is additive, not a new calling convention.
      */
     private NaruCacheableContext cacheableContext;
+    /**
+     * The neutral thinking decision for this call, resolved once by the protocol
+     * base from the task/session setting and the model capability. Null means the
+     * protocol did not resolve one (a hand-built request, a protocol with no
+     * thinking support); serializers must treat that as "send nothing".
+     */
+    private NaruThinkingResolution thinkingResolution;
 
     public NaruModelRequest(List<NaruMessage> messages, List<NaruToolDefinition> tools, Map<String, NElement> env) {
         this.messages = messages;
@@ -52,6 +59,17 @@ public class NaruModelRequest {
         return cacheableContext != null;
     }
 
+    public NaruThinkingResolution thinkingResolution() {
+        return thinkingResolution;
+    }
+
+    public NaruModelRequest withThinkingResolution(NaruThinkingResolution resolution) {
+        NaruModelRequest r = new NaruModelRequest(messages, tools, env);
+        r.cacheableContext = cacheableContext;
+        r.thinkingResolution = resolution;
+        return r;
+    }
+
     /**
      * Attach a segmentation. The caller is responsible for keeping it
      * consistent with {@code messages}/{@code tools}; when both are present
@@ -61,6 +79,7 @@ public class NaruModelRequest {
     public NaruModelRequest withCacheableContext(NaruCacheableContext cacheableContext) {
         NaruModelRequest r = new NaruModelRequest(messages, tools, env);
         r.cacheableContext = cacheableContext;
+        r.thinkingResolution = thinkingResolution;
         return r;
     }
 
@@ -70,6 +89,7 @@ public class NaruModelRequest {
                 ,new HashMap<>(env)
         );
         r.cacheableContext = cacheableContext;
+        r.thinkingResolution = thinkingResolution;
         return r;
     }
 
@@ -83,6 +103,7 @@ public class NaruModelRequest {
                 new HashMap<>(finalEnv)
         );
         r.cacheableContext = cacheableContext;
+        r.thinkingResolution = thinkingResolution;
         return r;
     }
 }

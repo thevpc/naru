@@ -293,6 +293,13 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                 .sessionListener(new NaruSessionListener() {
                     @Override
                     public void onEventAppended(net.thevpc.naru.api.scheduler.NaruEvent e) {
+                        // A thinking setting changed — from /thinking, the composer
+                        // control, /start, a model switch, or a session default.
+                        // Re-read the control; do not submit anything back.
+                        if (e != null && net.thevpc.naru.api.scheduler.NaruEvent.THINKING_CHANGED
+                                .equals(e.name())) {
+                            onEdt(NaruSessionModel.this::fireChanged);
+                        }
                     }
 
                     @Override

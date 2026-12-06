@@ -60,6 +60,15 @@ public class NaruOpenAiResponseParser implements NElementDeserializer<NaruRespon
                 // Automatic prefix caching is reported as a breakdown *inside*
                 // prompt_tokens: the cached tokens are already counted there, so
                 // this is a split of the input total, not an addition to it.
+                // OpenAI reports reasoning as a breakdown of completion tokens in
+                // Chat Completions, under completion_tokens_details.
+                NObjectElement completionDetails = usageObj.getObject("completion_tokens_details").orNull();
+                if (completionDetails != null) {
+                    int reasoning = completionDetails.getIntValue("reasoning_tokens").orElse(-1);
+                    if (reasoning >= 0) {
+                        response.setThinkingTokens(reasoning);
+                    }
+                }
                 NObjectElement details = usageObj.getObject("prompt_tokens_details").orNull();
                 if (details != null) {
                     int cached = details.getIntValue("cached_tokens").orElse(-1);
@@ -99,12 +108,52 @@ public class NaruOpenAiResponseParser implements NElementDeserializer<NaruRespon
             }
 
             String role = msg.getStringValue("role").orElse("assistant");
-            String content = msg.getStringValue("content").orElse("");
-
-            // 2b. Extract reasoning/thinking channel (provider-specific shapes)
+            NElement contentElement = msg.get("content").orNull();
+            String content;
             String thinking = msg.getStringValue("reasoning_content").orNull();
             if (thinking == null) {
                 thinking = msg.getStringValue("reasoning").orNull();
+            }
+            if (contentElement != null && contentElement.isArray()) {
+                // Mistral/Small 4 and GLM return a chunk list when reasoning is on:
+                // [{type:"thinking", thinking:[{type:"text",text:...}]},
+                //  {type:"text", text:...}]
+                StringBuilder text = new StringBuilder();
+                StringBuilder reason = new StringBuilder();
+                for (NElement chunk : contentElement.asArray().get()) {
+                    NObjectElement c = chunk.asObject().orNull();
+                    if (c == null) {
+                        continue;
+                    }
+                    String type = c.getStringValue("type").orElse("text");
+                    if ("thinking".equalsIgnoreCase(type)) {
+                        NElement inner = c.get("thinking").orNull();
+                        if (inner != null && inner.isArray()) {
+                            for (NElement part : inner.asArray().get()) {
+                                NObjectElement p = part.asObject().orNull();
+                                String t = p == null ? part.asStringValue().orNull()
+                                        : p.getStringValue("text").orNull();
+                                if (t != null) {
+                                    reason.append(t);
+                                }
+                            }
+                        } else if (inner != null) {
+                            reason.append(inner.asStringValue().orElse(""));
+                        }
+                    } else {
+                        String t = c.getStringValue("text").orNull();
+                        if (t != null) {
+                            text.append(t);
+                        }
+                    }
+                }
+                content = text.toString();
+                if (thinking == null && !reason.isEmpty()) {
+                    thinking = reason.toString();
+                }
+            } else {
+                content = contentElement == null ? ""
+                        : contentElement.asStringValue().orElse("");
             }
 
             // 3. Check for standard OpenAI tool_calls structure

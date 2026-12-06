@@ -1,6 +1,10 @@
 package net.thevpc.naru.ext.tools.tasks;
 
 import net.thevpc.naru.api.model.NaruMessage;
+import net.thevpc.naru.api.model.NaruThinkingResolution;
+import net.thevpc.naru.api.model.NaruThinkingResolver;
+import net.thevpc.naru.api.model.NaruThinkingSetting;
+import net.thevpc.naru.api.model.NaruThinkingSupport;
 import net.thevpc.naru.api.routine.NaruStmtResult;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
@@ -36,6 +40,7 @@ import java.util.List;
  * /start --add-tags=exec,write        grant tags on top of the resolution
  * /start --revoke-tags=write,exec     revoke tags from the resolution (add wins over revoke)
  * /start --exclude-tools=run_shell    exclude tools
+ * /start --thinking=off               set the child's thinking (default/off/auto/ranks/budget/native)
  * /start --add-skills=code-review     add skills (needs the skills extension installed)
  * /start --policy=review-safe review  apply a named policy defined with /spawn-policy
  * /start --explain review             print the resolved policy + provenance, spawn nothing
@@ -49,7 +54,7 @@ public class NaruStartDirective extends NaruDirectiveBase {
 
     private static final List<String> COMPLETION_FLAGS = List.of(
             "--fork", "--summary", "--window=", "--inherit=", "--add-tags=",
-            "--revoke-tags=", "--exclude-tools=", "--add-skills=", "--policy=", "--explain");
+            "--revoke-tags=", "--exclude-tools=", "--add-skills=", "--policy=", "--thinking=", "--explain");
 
     public NaruStartDirective() {
         super("start", "task", "start new task");
@@ -103,6 +108,14 @@ public class NaruStartDirective extends NaruDirectiveBase {
                         .when("--exclude-tools").asEntry(a -> spec.excludeTools(splitList(a.stringValue())))
                         .when("--add-skills").asEntry(a -> spec.addSkills(splitList(a.stringValue())))
                         .when("--policy").asEntry(a -> spec.policy(a.stringValue()))
+                        .when("--thinking").asEntry(a -> {
+                            String v = a.stringValue();
+                            try {
+                                spec.thinking(NaruThinkingSetting.parse(v).format());
+                            } catch (RuntimeException e) {
+                                fail(task, failed, "invalid --thinking value '%s': %s", v, e.getMessage());
+                            }
+                        })
                         .when("--explain").asFlag(a -> explain[0] = a.booleanValue())
                         .whenNonOption().asArg(a -> {
                             if (a.value() != null) {
@@ -141,6 +154,17 @@ public class NaruStartDirective extends NaruDirectiveBase {
                     spec.contract(targetContract[0]);
                 }
                 warnIfSkillsRequestedWithoutExtension(task, spec, targetContract[0]);
+                if (spec.thinking() != null) {
+                    // Same validation as task.thinking()/the directive: a level
+                    // typo is an input error, not a shape coercion.
+                    NaruThinkingResolution r = NaruThinkingResolver.resolve(
+                            NaruThinkingSetting.parse(spec.thinking()),
+                            NaruThinkingSupport.capability(task),
+                            net.thevpc.naru.api.model.NaruThinkingPolicy.from(task));
+                    if (r.hasError()) {
+                        return failAndReturn(context, task, r.error());
+                    }
+                }
                 spec.resolveName();
                 if (explain[0]) {
                     return explain(context, task, spec);
@@ -188,6 +212,12 @@ public class NaruStartDirective extends NaruDirectiveBase {
      * and checking it after {@code requireAll()} is what turns "printed an error and then
      * spawned anyway" into "reported the error and spawned nothing".
      */
+    private static NaruStmtResult failAndReturn(SubCommandContext context, NaruTask task, String message) {
+        task.throwError(NMsg.ofC("%s", message));
+        context.errln("invalid /start arguments");
+        return NaruStmtResult.ofError();
+    }
+
     private static void fail(NaruTask task, boolean[] failed, String format, Object... args) {
         failed[0] = true;
         task.throwError(NMsg.ofC(format, args));

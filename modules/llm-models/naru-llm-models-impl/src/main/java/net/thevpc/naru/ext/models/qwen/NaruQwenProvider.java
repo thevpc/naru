@@ -5,6 +5,8 @@ import net.thevpc.naru.api.model.NaruCachingMode;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
 import net.thevpc.naru.ext.models.openai.AbstractOpenAICompatProvider;
+import net.thevpc.naru.ext.models.thinking.NaruQwenThinkingWire;
+import net.thevpc.naru.ext.models.thinking.NaruThinkingWire;
 
 import java.util.Set;
 
@@ -42,6 +44,12 @@ public class NaruQwenProvider extends AbstractOpenAICompatProvider {
     @Override
     public Set<String> supportedProtocols() {
         return SUPPORTED_PROTOCOLS;
+    }
+
+    @Override
+    protected NaruThinkingWire thinkingWire(net.thevpc.naru.api.model.NaruModelConfig model,
+                                            NaruModelContext context) {
+        return NaruQwenThinkingWire.INSTANCE;
     }
 
     @Override

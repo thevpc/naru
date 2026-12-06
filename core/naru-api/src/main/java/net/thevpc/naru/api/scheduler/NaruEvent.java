@@ -46,6 +46,19 @@ public class NaruEvent implements NToElement {
      * the user has not looked at yet.
      */
     public static final String SESSION_RENAMED = "session-renamed";
+    /**
+     * Fired when a task's or session's thinking setting changes, including a
+     * model switch that re-resolves an existing task setting. Payload:
+     * {@code taskId} (-1 for a session default), {@code old}, {@code new},
+     * {@code source}, {@code scope}, and — for a task change — {@code effective},
+     * {@code requestType}, {@code capability}, {@code warnings} and optionally
+     * {@code error}.
+     *
+     * <p>Published only after the new value is persisted, and not at all when the
+     * value did not actually change, so a UI subscriber can apply it without an
+     * echo loop.
+     */
+    public static final String THINKING_CHANGED = "thinking-changed";
     private final long seq;
     private final String name;
     private final Map<String, NElement> payload;

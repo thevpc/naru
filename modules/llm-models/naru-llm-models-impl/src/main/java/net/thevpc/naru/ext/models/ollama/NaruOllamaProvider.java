@@ -72,6 +72,12 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
 
 
 
+    @Override
+    public NOptional<NaruModelCapabilities> cachedCapabilities(String model, NaruModelContext context) {
+        NaruModelCapabilities c = model == null ? null : cachedCapabilities.get(model);
+        return c == null ? NOptional.ofNamedEmpty("cached capabilities for " + model) : NOptional.of(c);
+    }
+
     public NaruModelCapabilities resolveCapabilities(String model, NaruModelContext context) {
         NaruModelCapabilities c = cachedCapabilities.get(model);
         if (c != null) {
@@ -221,10 +227,21 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
     private NaruModelCapabilities parseCapabilities(NElement root) {
         if (!root.isAnyObject()) return NaruModelCapabilitiesImpl.UNKNOWN;
 
-        NArrayElement arr = root.asObject().get().getArray("capabilities").orNull();
-        if (arr == null) return NaruModelCapabilitiesImpl.UNKNOWN;
+        NObjectElement rootObject = root.asObject().get();
+        NArrayElement arr = rootObject.getArray("capabilities").orNull();
+        // Older Ollama versions omit the array entirely but may still expose the
+        // richer `thinking` metadata; do not discard it just because the legacy
+        // capabilities array is absent.
+        NaruThinkingCapability declaredThinking = parseThinkingMetadata(rootObject);
+        if (arr == null) {
+            return declaredThinking.thinkingKind() == NaruThinkingCapability.ThinkingKind.NONE
+                    && declaredThinking.depthKind() == NaruThinkingCapability.DepthKind.NONE
+                    ? NaruModelCapabilitiesImpl.UNKNOWN
+                    : new NaruModelCapabilitiesImpl(false, false, true, false, -1,
+                    NaruCachingMode.NONE, true, true, false, declaredThinking);
+        }
 
-        boolean vision = false, tools = false, thinking = false, embedding = false;
+        boolean vision = false, tools = false, thinking = declaredThinking.isThinking(), embedding = false;
         for (NElement el : arr) {
             String cap = el.asStringValue().orNull();
             if (cap == null) continue;
@@ -262,7 +279,77 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
             // fall back to model_info arch context_length
         }
 
-        return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength, NaruCachingMode.NONE, true, true, false);
+        if (declaredThinking.thinkingKind() == NaruThinkingCapability.ThinkingKind.NONE
+                && declaredThinking.depthKind() == NaruThinkingCapability.DepthKind.NONE && thinking) {
+            declaredThinking = NaruThinkingCapability.builder()
+                    .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
+                    .thinksByDefault(true)
+                    .canDisable(true)
+                    .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
+                    .exposure(NaruThinkingCapability.Exposure.NATIVE)
+                    .build();
+        }
+        return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength,
+                NaruCachingMode.NONE, true, true, false, declaredThinking);
+    }
+
+    /**
+     * Ollama's current {@code /api/show} metadata:
+     * {@code thinking: {values:[...], default:"..."}}. Boolean values mean a
+     * toggle; strings mean model-owned levels; {@code [false]} means the model
+     * cannot think. Absent metadata falls back to the legacy capabilities array.
+     */
+    private static NaruThinkingCapability parseThinkingMetadata(NObjectElement root) {
+        NObjectElement thinking = root.getObject("thinking").orNull();
+        if (thinking == null) {
+            return NaruThinkingCapability.none();
+        }
+        NArrayElement values = thinking.getArray("values").orNull();
+        if (values == null) {
+            return NaruThinkingCapability.none();
+        }
+        List<String> levels = new ArrayList<>();
+        boolean sawBoolean = false;
+        boolean sawTrue = false;
+        boolean sawFalse = false;
+        for (NElement value : values) {
+            Boolean b = value.asBooleanValue().orNull();
+            if (b != null) {
+                sawBoolean = true;
+                sawTrue |= b;
+                sawFalse |= !b;
+            } else {
+                String s = value.asStringValue().orNull();
+                if (s != null && !s.isBlank()) {
+                    levels.add(s);
+                }
+            }
+        }
+        if (!levels.isEmpty()) {
+            return NaruThinkingCapability.builder()
+                    .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
+                    .thinksByDefault(true)
+                    .canDisable(true)
+                    .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
+                    .ladder(thinking.getStringValue("default").orNull(),
+                            levels.toArray(new String[0]))
+                    .noneIsOff(levels.stream().anyMatch(x -> x.equalsIgnoreCase("none")))
+                    .exposure(NaruThinkingCapability.Exposure.NATIVE)
+                    .build();
+        }
+        if (sawBoolean) {
+            if (!sawTrue) {
+                return NaruThinkingCapability.none();
+            }
+            return NaruThinkingCapability.builder()
+                    .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
+                    .thinksByDefault(true)
+                    .canDisable(sawFalse)
+                    .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
+                    .exposure(NaruThinkingCapability.Exposure.NATIVE)
+                    .build();
+        }
+        return NaruThinkingCapability.none();
     }
 
     private long parseNumCtx(String parameters) {

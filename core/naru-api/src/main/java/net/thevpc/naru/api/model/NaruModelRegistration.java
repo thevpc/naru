@@ -96,6 +96,8 @@ public class NaruModelRegistration implements NToElement {
     private final List<String> stop;
     // behaviour
     private final NElement thinkingTags;
+    private final String thinkingCapability;
+    private final String thinkingDefault;
     private final Boolean tools;
     private final Boolean probe;
     private final Boolean enabled;
@@ -146,6 +148,8 @@ public class NaruModelRegistration implements NToElement {
         this.candidateCount = b.candidateCount;
         this.stop = b.stop;
         this.thinkingTags = b.thinkingTags;
+        this.thinkingCapability = b.thinkingCapability;
+        this.thinkingDefault = b.thinkingDefault;
         this.tools = b.tools;
         this.probe = b.probe;
         this.enabled = b.enabled;
@@ -271,6 +275,8 @@ public class NaruModelRegistration implements NToElement {
         b.candidateCount = candidateCount;
         b.stop = stop;
         b.thinkingTags = thinkingTags;
+        b.thinkingCapability = thinkingCapability;
+        b.thinkingDefault = thinkingDefault;
         b.tools = tools;
         b.probe = probe;
         b.enabled = enabled;
@@ -495,6 +501,24 @@ public class NaruModelRegistration implements NToElement {
      */
     public NOptional<NElement> thinkingTags() {
         return NOptional.of(thinkingTags);
+    }
+
+    /**
+     * The declared thinking control ({@code --thinking=...}), or empty when the
+     * provider's preset decides. Kept as text because parsing it belongs to
+     * {@link NaruThinkingCapability}, where a malformed declaration can name the
+     * exact form it expected.
+     */
+    public NOptional<String> thinkingCapability() {
+        return NOptional.of(thinkingCapability);
+    }
+
+    /**
+     * The registration's default thinking setting, used when neither the task nor
+     * the session sets one. Null means the provider default (send nothing).
+     */
+    public NOptional<String> thinkingDefault() {
+        return NOptional.of(thinkingDefault);
     }
 
     // ── timeouts ──────────────────────────────────────────────────────────────────
@@ -865,6 +889,8 @@ public class NaruModelRegistration implements NToElement {
         private Integer candidateCount;
         private List<String> stop;
         private NElement thinkingTags;
+        private String thinkingCapability;
+        private String thinkingDefault;
         private Boolean tools;
         private Boolean probe;
         private Boolean enabled;
@@ -958,6 +984,16 @@ public class NaruModelRegistration implements NToElement {
             return this;
         }
 
+        public Builder thinkingCapability(String v) {
+            this.thinkingCapability = v;
+            return this;
+        }
+
+        public Builder thinkingDefault(String v) {
+            this.thinkingDefault = v;
+            return this;
+        }
+
         public Builder tools(Boolean v) {
             this.tools = v;
             return this;
@@ -1033,6 +1069,15 @@ public class NaruModelRegistration implements NToElement {
 
         public NOptional<String> protocolValue() {
             return NOptional.of(NStringUtils.stripToNull(protocol));
+        }
+
+        /** The typed thinking declaration, for a validator that must see it before build(). */
+        public String rawThinkingCapabilityForValidation() {
+            return thinkingCapability;
+        }
+
+        public String rawThinkingDefaultForValidation() {
+            return thinkingDefault;
         }
 
         /**
@@ -1130,6 +1175,14 @@ public class NaruModelRegistration implements NToElement {
 
     NElement rawThinkingTags() {
         return thinkingTags;
+    }
+
+    String rawThinkingCapability() {
+        return thinkingCapability;
+    }
+
+    String rawThinkingDefault() {
+        return thinkingDefault;
     }
 
     Boolean rawTools() {
