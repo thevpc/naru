@@ -102,6 +102,42 @@ public class NaruGeminiNativeResponseParser implements NElementDeserializer<Naru
                         }
                     }
                 }
+                NObjectElement logprobsResult = first.getObject("logprobsResult").orNull();
+                if (logprobsResult != null) {
+                    java.util.List<Double> lps = new java.util.ArrayList<>();
+                    NArrayElement chosen = logprobsResult.getArray("chosenCandidates").orNull();
+                    if (chosen != null) {
+                        for (NElement c : chosen.children()) {
+                            NObjectElement co = c.asObject().orNull();
+                            if (co == null) {
+                                continue;
+                            }
+                            Number lp = co.get("logProbability").flatMap(x -> x.asNumberValue()).orNull();
+                            if (lp != null) {
+                                lps.add(lp.doubleValue());
+                            }
+                        }
+                    }
+                    if (lps.isEmpty()) {
+                        NArrayElement top = logprobsResult.getArray("topCandidates").orNull();
+                        if (top != null) {
+                            for (NElement step : top.children()) {
+                                NObjectElement so = step.asObject().orNull();
+                                NArrayElement cands = so == null ? null : so.getArray("candidates").orNull();
+                                if (cands == null || cands.children().isEmpty()) {
+                                    continue;
+                                }
+                                NObjectElement firstCand = cands.children().get(0).asObject().orNull();
+                                Number lp = firstCand == null ? null
+                                        : firstCand.get("logProbability").flatMap(x -> x.asNumberValue()).orNull();
+                                if (lp != null) {
+                                    lps.add(lp.doubleValue());
+                                }
+                            }
+                        }
+                    }
+                    response.setLogprobs(lps);
+                }
                 if (calls.isEmpty()) {
                     response.setMessage(NaruMessage.assistant(text.toString()));
                 } else {

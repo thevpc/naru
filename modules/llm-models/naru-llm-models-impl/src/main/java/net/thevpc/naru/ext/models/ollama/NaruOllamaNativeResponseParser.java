@@ -124,6 +124,22 @@ public class NaruOllamaNativeResponseParser implements NElementDeserializer<Naru
                 response.setMessage(NaruMessage.assistant(answer).setThinking(thinking));
             }
 
+            NArrayElement logprobs = root.getArray("logprobs").orNull();
+            if (logprobs != null) {
+                List<Double> lps = new ArrayList<>();
+                for (NElement el : logprobs) {
+                    NObjectElement entry = el.asObject().orNull();
+                    if (entry == null) {
+                        continue;
+                    }
+                    Number lp = entry.get("logprob").flatMap(x -> x.asNumberValue()).orNull();
+                    if (lp != null) {
+                        lps.add(lp.doubleValue());
+                    }
+                }
+                response.setLogprobs(lps);
+            }
+
             // 4. Map native metrics tokens telemetry counters
             if (root.get("prompt_eval_count").isPresent() || root.get("eval_count").isPresent()) {
                 int promptTokens = root.getIntValue("prompt_eval_count").orElse(0);

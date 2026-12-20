@@ -2,6 +2,8 @@ package net.thevpc.naru.ext.models.gemini;
 
 import net.thevpc.naru.api.model.NaruModelContext;
 import net.thevpc.naru.api.model.NaruCachingMode;
+import net.thevpc.naru.api.model.NaruEmbeddingProtocol;
+import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
 import net.thevpc.naru.ext.models.gemini.NaruModelProtocolGeminiNative;
@@ -59,6 +61,17 @@ public class NaruGeminiProvider extends AbstractOpenAICompatProvider {
     }
 
     @Override
+    public NOptional<NaruEmbeddingProtocol> getEmbeddingProtocol(NaruModelConfig model, NaruModelContext context) {
+        if (!model.provider().equals(name())) {
+            return NOptional.ofNamedEmpty("embeddings for " + model);
+        }
+        if (NaruModelProtocolGeminiNative.PROTOCOL_ID.equalsIgnoreCase(resolvedProtocolId(context))) {
+            return NOptional.of(new NaruGeminiEmbeddingProtocol(this, model));
+        }
+        return super.getEmbeddingProtocol(model, context);
+    }
+
+    @Override
     public Set<String> supportedProtocols() {
         // the OpenAI-compatible router (default) or the native generateContent
         // API — which is the only wire with CachedContent resource caching.
@@ -77,7 +90,8 @@ public class NaruGeminiProvider extends AbstractOpenAICompatProvider {
         boolean vision = true;
         boolean tools = true;
         boolean thinking = modelName.contains("pro");
-        boolean embedding = false;
+        String lower = modelName == null ? "" : modelName.toLowerCase(java.util.Locale.ROOT);
+        boolean embedding = lower.contains("embed");
         long contextLength = 1048576L; // 1M tokens standard fallback for Flash lines
 
         if (modelName.contains("1.5-pro") || modelName.contains("2.5-pro")) {

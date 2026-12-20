@@ -101,6 +101,29 @@ public class NaruOpenAiResponseParser implements NElementDeserializer<NaruRespon
             String role = msg.getStringValue("role").orElse("assistant");
             String content = msg.getStringValue("content").orElse("");
 
+            // Token log-probabilities (choices[0].logprobs.content[].logprob in the OpenAI chat shape)
+            NObjectElement logprobsObj = firstChoice.getObject("logprobs").orNull();
+            if (logprobsObj != null) {
+                List<Double> lps = new ArrayList<>();
+                NArrayElement contentLp = logprobsObj.getArray("content").orNull();
+                if (contentLp != null) {
+                    for (NElement tokenLp : contentLp) {
+                        NObjectElement tokenObj = tokenLp.asObject().orNull();
+                        if (tokenObj == null) {
+                            continue;
+                        }
+                        NElement raw = tokenObj.get("logprob").orNull();
+                        if (raw != null) {
+                            Number num = raw.asNumberValue().orNull();
+                            if (num != null) {
+                                lps.add(num.doubleValue());
+                            }
+                        }
+                    }
+                }
+                response.setLogprobs(lps);
+            }
+
             // 2b. Extract reasoning/thinking channel (provider-specific shapes)
             String thinking = msg.getStringValue("reasoning_content").orNull();
             if (thinking == null) {

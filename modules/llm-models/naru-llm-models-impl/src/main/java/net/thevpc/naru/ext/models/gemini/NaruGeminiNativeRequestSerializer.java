@@ -162,6 +162,11 @@ public class NaruGeminiNativeRequestSerializer implements NaruCacheAwareRequestS
             genConfig.set("stopSequences", stopArr.build());
             hasConfig = true;
         }
+        if (Boolean.TRUE.equals(model.logprobs())) {
+            genConfig.set("responseLogprobs", true);
+            genConfig.set("logprobs", 1);
+            hasConfig = true;
+        }
         if (!hasConfig) {
             // Gemini rejects a generationConfig with no recognisable fields
             genConfig.set("maxOutputTokens", DEFAULT_MAX_OUTPUT_TOKENS);

@@ -70,6 +70,10 @@ public class NaruOpenAiRequestSerializer implements NaruModelRequestSerializer {
             }
             body.set("stop", stopArr.build());
         }
+        if (Boolean.TRUE.equals(model.logprobs())) {
+            body.set("logprobs", true);
+            body.set("top_logprobs", 1);
+        }
 
         return body.build();
     }

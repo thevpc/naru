@@ -34,6 +34,8 @@ public class NaruModelConfig implements NToElement {
      * would override an explicit request to leave the answer text alone.
      */
     private final NaruThinkingTags thinkingTags;
+    /** Ask the wire for token log-probabilities when the protocol supports it. */
+    private final Boolean logprobs;
 
     public static NOptional<NaruModelConfig> of(NElement element) {
         if (element != null) {
@@ -47,6 +49,7 @@ public class NaruModelConfig implements NToElement {
                 Integer candidateCount = null;
                 Integer maxTokens = null;   // num_predict in Ollama
                 List<String> stop = null;
+                Boolean logprobs = null;
                 for (NPairElement namedPair : element.asListContainer().get().namedPairs()) {
                     switch (namedPair.key().asStringValue().orElse("")) {
                         case "name": {
@@ -85,9 +88,13 @@ public class NaruModelConfig implements NToElement {
                             stop = namedPair.value().asArray().map(x -> x.children().stream().map(y -> y.asStringValue().orNull()).filter(y -> y != null).collect(Collectors.toList())).orElse(null);
                             break;
                         }
+                        case "logprobs": {
+                            logprobs = namedPair.value().asBooleanValue().orNull();
+                            break;
+                        }
                     }
                 }
-                return NOptional.of(new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop));
+                return NOptional.of(new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, null, logprobs));
             }
         }
         return NOptional.ofNamedEmpty(NMsg.ofC("config from %s", element));
@@ -106,6 +113,10 @@ public class NaruModelConfig implements NToElement {
     }
 
     public NaruModelConfig(String name, String provider, String model, Long contextLength, Float temperature, Float nucleusThreshold, Integer candidateCount, Integer maxTokens, List<String> stop, NaruThinkingTags thinkingTags) {
+        this(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, null);
+    }
+
+    public NaruModelConfig(String name, String provider, String model, Long contextLength, Float temperature, Float nucleusThreshold, Integer candidateCount, Integer maxTokens, List<String> stop, NaruThinkingTags thinkingTags, Boolean logprobs) {
         this.name = name;
         this.provider = provider;
         this.model = model;
@@ -116,6 +127,7 @@ public class NaruModelConfig implements NToElement {
         this.maxTokens = maxTokens;
         this.stop = stop == null ? Collections.emptyList() : Collections.unmodifiableList(stop.stream().filter(x -> x != null).distinct().collect(Collectors.toList()));
         this.thinkingTags = thinkingTags;
+        this.logprobs = logprobs;
     }
 
     public NaruModelConfig(NElement element) {
@@ -131,6 +143,7 @@ public class NaruModelConfig implements NToElement {
             this.maxTokens = null;
             this.stop = Collections.emptyList();
             this.thinkingTags = null;
+            this.logprobs = null;
         } else if (element.isListContainer()) {
             NListContainerElement o = element.asListContainer().get();
             this.name = o.getStringValue("name").orNull();
@@ -143,6 +156,7 @@ public class NaruModelConfig implements NToElement {
             this.maxTokens = o.getIntValue("maxTokens").orNull();
             this.stop = Collections.unmodifiableList(o.getArray("stop").map(x -> x.children().stream().map(y -> y.asStringValue().orNull()).filter(y -> y != null).collect(Collectors.toList())).orElse(new ArrayList<>()));
             this.thinkingTags = o.get("thinkingTags").map(NaruThinkingTags::of).orNull();
+            this.logprobs = o.getBooleanValue("logprobs").orNull();
         } else {
             throw new NIllegalArgumentException(NMsg.ofC("invalid config element %s", element));
         }
@@ -150,43 +164,47 @@ public class NaruModelConfig implements NToElement {
 
 
     public NaruModelConfig withName(String name) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withProvider(String provider) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withModel(String model) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withContextLength(Long contextLength) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withTemperature(Float temperature) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withNucleusThreshold(Float nucleusThreshold) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withCandidateCount(Integer candidateCount) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withMaxTokens(Integer maxTokens) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withStop(List<String> stop) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     public NaruModelConfig withThinkingTags(NaruThinkingTags thinkingTags) {
-        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
+    }
+
+    public NaruModelConfig withLogprobs(Boolean logprobs) {
+        return new NaruModelConfig(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 
     /**
@@ -199,7 +217,7 @@ public class NaruModelConfig implements NToElement {
 
     @Override
     public NElement toElement() {
-        return NElement.ofObjectBuilder()
+        NObjectElementBuilder b = NElement.ofObjectBuilder()
                 .set("name", name)
                 .set("model", model)
                 .set("provider", provider)
@@ -208,9 +226,11 @@ public class NaruModelConfig implements NToElement {
                 .set("nucleusThreshold", nucleusThreshold)
                 .set("candidateCount", candidateCount)
                 .set("maxTokens", maxTokens)
-                .set("thinkingTags", thinkingTags == null ? null : thinkingTags.toElement())
-                .build()
-                ;
+                .set("thinkingTags", thinkingTags == null ? null : thinkingTags.toElement());
+        if (logprobs != null) {
+            b.set("logprobs", logprobs);
+        }
+        return b.build();
     }
 
     public String name() {
@@ -247,6 +267,10 @@ public class NaruModelConfig implements NToElement {
 
     public List<String> stop() {
         return stop;
+    }
+
+    public Boolean logprobs() {
+        return logprobs;
     }
 
     @Override
@@ -337,11 +361,11 @@ public class NaruModelConfig implements NToElement {
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) return false;
         NaruModelConfig that = (NaruModelConfig) o;
-        return Objects.equals(name, that.name) && Objects.equals(provider, that.provider) && Objects.equals(model, that.model) && Objects.equals(contextLength, that.contextLength) && Objects.equals(temperature, that.temperature) && Objects.equals(nucleusThreshold, that.nucleusThreshold) && Objects.equals(candidateCount, that.candidateCount) && Objects.equals(maxTokens, that.maxTokens) && Objects.equals(stop, that.stop) && Objects.equals(thinkingTags, that.thinkingTags);
+        return Objects.equals(name, that.name) && Objects.equals(provider, that.provider) && Objects.equals(model, that.model) && Objects.equals(contextLength, that.contextLength) && Objects.equals(temperature, that.temperature) && Objects.equals(nucleusThreshold, that.nucleusThreshold) && Objects.equals(candidateCount, that.candidateCount) && Objects.equals(maxTokens, that.maxTokens) && Objects.equals(stop, that.stop) && Objects.equals(thinkingTags, that.thinkingTags) && Objects.equals(logprobs, that.logprobs);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags);
+        return Objects.hash(name, provider, model, contextLength, temperature, nucleusThreshold, candidateCount, maxTokens, stop, thinkingTags, logprobs);
     }
 }

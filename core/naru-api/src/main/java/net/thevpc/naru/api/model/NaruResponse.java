@@ -33,6 +33,17 @@ public class NaruResponse {
      * spend.
      */
     private int cacheReadTokens = -1;
+    /** Token log-probabilities when the request asked for them; never fabricated when absent. */
+    private java.util.List<Double> logprobs = new java.util.ArrayList<>();
+
+    public java.util.List<Double> getLogprobs() {
+        return logprobs;
+    }
+
+    public NaruResponse setLogprobs(java.util.List<Double> logprobs) {
+        this.logprobs = logprobs == null ? new java.util.ArrayList<>() : new java.util.ArrayList<>(logprobs);
+        return this;
+    }
 
     public NaruResponse() {}
 

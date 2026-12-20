@@ -75,6 +75,11 @@ public class NaruOllamaNativeRequestSerializer implements NaruModelRequestSerial
             }
         }
 
+        if (Boolean.TRUE.equals(model.logprobs())) {
+            body.set("logprobs", true);
+            body.set("top_logprobs", 1);
+        }
+
         // 3. Process Configuration Parameters (Nested inside an options block)
         NElement options = buildNativeOptions(model, context);
         if (options != null && !options.isEmpty()) {

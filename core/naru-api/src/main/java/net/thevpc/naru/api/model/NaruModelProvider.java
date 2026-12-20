@@ -73,6 +73,15 @@ public interface NaruModelProvider extends NComponent {
         throw NaruModelLegacy.missing(this, "apiKey");
     }
 
+    /**
+     * The embedding protocol of this provider for {@code model}, or empty when the
+     * provider/wire has no embeddings API. Separate from the chat protocol because
+     * most wire formats expose a different endpoint and payload for vectors.
+     */
+    default NOptional<NaruEmbeddingProtocol> getEmbeddingProtocol(NaruModelConfig model, NaruModelContext context) {
+        return NOptional.ofNamedEmpty("embeddings for " + (model == null ? null : model.model()));
+    }
+
     /** @deprecated use {@link #apiKey(NaruModelContext)} */
     @Deprecated
     default NOptional<String> apiKey(NaruSession session) {

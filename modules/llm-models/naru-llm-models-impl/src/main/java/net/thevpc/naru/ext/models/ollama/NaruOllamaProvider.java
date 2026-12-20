@@ -58,6 +58,14 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
      * stream frame format, ...) — ollama's one and only wire.
      */
     @Override
+    public net.thevpc.nuts.util.NOptional<NaruEmbeddingProtocol> getEmbeddingProtocol(NaruModelConfig model, NaruModelContext context) {
+        if (!model.provider().equals(name())) {
+            return net.thevpc.nuts.util.NOptional.ofNamedEmpty("embeddings for " + model);
+        }
+        return net.thevpc.nuts.util.NOptional.of(new NaruOllamaEmbeddingProtocol(this, model));
+    }
+
+    @Override
     protected NaruModelProtocol createDefaultProtocol(NaruModelConfig model, NaruModelCapabilities capabilities, NaruModelContext context) {
         return new NaruModelProtocolOllamaNative(this, model, name(), capabilities,
                 isLocal(context), defaultReadTimeout(context));

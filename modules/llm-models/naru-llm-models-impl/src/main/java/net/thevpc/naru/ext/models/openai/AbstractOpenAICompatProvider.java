@@ -4,6 +4,7 @@ import net.thevpc.naru.api.model.NaruModelContext;
 import net.thevpc.naru.api.model.AbstractNaruModelProvider;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
+import net.thevpc.naru.api.model.NaruEmbeddingProtocol;
 import net.thevpc.naru.api.model.NaruModelProtocol;
 import net.thevpc.naru.api.model.NaruModelTimeouts;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
@@ -219,6 +220,19 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
             return NaruModelProtocolAnthropicCompat.modelsPath();
         }
         return NaruModelProtocolGeminiNative.modelsPath();
+    }
+
+    @Override
+    public NOptional<NaruEmbeddingProtocol> getEmbeddingProtocol(NaruModelConfig model, NaruModelContext context) {
+        if (!model.provider().equals(name())) {
+            return NOptional.ofNamedEmpty(NMsg.ofC("embeddings for %s", model));
+        }
+        String pid = resolvedProtocolId(context);
+        if (NaruModelProtocolAnthropicCompat.PROTOCOL_ID.equalsIgnoreCase(pid)
+                || NaruModelProtocolGeminiNative.PROTOCOL_ID.equalsIgnoreCase(pid)) {
+            return NOptional.ofNamedEmpty(NMsg.ofC("embeddings for %s", model));
+        }
+        return NOptional.of(new NaruOpenAiEmbeddingProtocol(this, model, resolvedBaseUrl(context, pid)));
     }
 
     @Override

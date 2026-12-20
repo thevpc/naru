@@ -201,7 +201,8 @@ nice-to-have list is broader product work.
 
 ### Nice to have
 
-- [ ] Add an embedding provider SPI and a pgvector integration.
+- [x] Add an embedding provider SPI (OpenAI-compatible, Ollama and native Gemini wires, batched inputs with dimension and usage).
+- [ ] Add a pgvector integration.
 - [ ] Add a first-party retrieval-augmented generation (RAG) pipeline.
 - [ ] Surface detailed provider model-discovery errors in `/model list`.
 - [ ] Add end-to-end examples for application-owned stores and backend turn handling.

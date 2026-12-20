@@ -73,8 +73,11 @@ public class NaruCustomProvider extends AbstractOpenAICompatProvider {
                 .flatMap(x -> NLiteral.of(x).asLong()).orElse(-1L);
         boolean tools = configValue("tools", context)
                 .flatMap(x -> NLiteral.of(x).asBoolean()).orElse(true);
+        boolean embedding = configValue("embedding", context)
+                .flatMap(x -> NLiteral.of(x).asBoolean())
+                .orElse(model != null && model.toLowerCase(java.util.Locale.ROOT).contains("embed"));
         // tool-call emulation kicks in automatically when tools=false
-        return new NaruModelCapabilitiesImpl(false, tools, false, false, contextLength,
+        return new NaruModelCapabilitiesImpl(false, tools, false, embedding, contextLength,
                 resolveCachingMode(context));
     }
 
