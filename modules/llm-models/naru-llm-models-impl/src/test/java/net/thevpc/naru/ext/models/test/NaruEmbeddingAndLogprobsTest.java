@@ -15,6 +15,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -27,6 +28,7 @@ public class NaruEmbeddingAndLogprobsTest {
     private final AtomicReference<String> lastPath = new AtomicReference<>();
     private final AtomicReference<String> lastBody = new AtomicReference<>();
     private final AtomicReference<String> lastAuth = new AtomicReference<>();
+    private final AtomicReference<List<String>> lastContentType = new AtomicReference<>(List.of());
 
     @BeforeAll
     static void nuts() {
@@ -38,6 +40,8 @@ public class NaruEmbeddingAndLogprobsTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", ex -> {
             lastPath.set(ex.getRequestURI().getPath());
+            List<String> contentType = ex.getRequestHeaders().get("Content-Type");
+            lastContentType.set(contentType == null ? List.of() : List.copyOf(contentType));
             String auth = ex.getRequestHeaders().getFirst("x-goog-api-key");
             if (auth == null) {
                 auth = ex.getRequestHeaders().getFirst("Authorization");
@@ -105,6 +109,8 @@ public class NaruEmbeddingAndLogprobsTest {
         assertTrue(lastPath.get().endsWith("/chat/completions"));
         assertTrue(lastBody.get().contains("logprobs"));
         assertEquals("Bearer sk-secret-naru", lastAuth.get());
+        assertEquals(1, lastContentType.get().size(), "duplicate Content-Type headers are rejected by strict providers: " + lastContentType.get());
+        assertTrue(lastContentType.get().get(0).toLowerCase().contains("application/json"));
     }
 
     @Test

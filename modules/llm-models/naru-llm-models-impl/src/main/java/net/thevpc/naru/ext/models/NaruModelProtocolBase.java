@@ -341,7 +341,13 @@ public class NaruModelProtocolBase implements NaruModelProtocol {
      * payload, which is also what prompt-cache correctness depends on.
      */
     private static void armRequestBody(NHttpRequest request, byte[] jsonBody) {
-        request.requestBody(jsonBody).contentType("application/json");
+        request.requestBody(jsonBody);
+        // NHttpRequest.header(...) appends rather than replaces: calling contentType on every
+        // attempt (the initial arm plus each retry) sent duplicate Content-Type headers and
+        // strict providers such as Mistral rejected the request with 422 / DeepSeek with 415.
+        if (NBlankable.isBlank(request.contentType())) {
+            request.contentType("application/json");
+        }
     }
 
     /**

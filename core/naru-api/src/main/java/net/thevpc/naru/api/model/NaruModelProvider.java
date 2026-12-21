@@ -287,15 +287,40 @@ public interface NaruModelProvider extends NComponent {
         return false;
     }
 
-    default void unloadModel(NaruModelKey key, NaruSession session) {
+    /**
+     * Unloads a model using the context API (the standalone-callable form).
+     * Implementations should override this; the legacy {@link NaruSession} form
+     * delegates here so callers outside a workspace can release VRAM too.
+     */
+    default void unloadModel(NaruModelKey key, NaruModelContext context) {
+        if (NaruModelLegacy.overrides(getClass(), NaruModelProvider.class, "unloadModel", NaruModelKey.class, NaruSession.class)) {
+            unloadModel(key, NaruModelLegacy.session(context));
+            return;
+        }
         throw new NIllegalArgumentException(NMsg.ofC("not supported unload for %s", NLiteral.of(name())));
+    }
+
+    /** @deprecated use {@link #unloadModel(NaruModelKey, NaruModelContext)} */
+    @Deprecated
+    default void unloadModel(NaruModelKey key, NaruSession session) {
+        unloadModel(key, NaruModelContext.of(session));
     }
 
     default boolean isSupportedPsModel() {
         return false;
     }
 
+    /** Currently resident models, using the context API (standalone-callable). */
+    default List<NaruModelPsResult> psModel(NaruModelContext context) {
+        if (NaruModelLegacy.overrides(getClass(), NaruModelProvider.class, "psModel", NaruSession.class)) {
+            return psModel(NaruModelLegacy.session(context));
+        }
+        throw new NIllegalArgumentException(NMsg.ofC("not supported ps for %s", NLiteral.of(name())));
+    }
+
+    /** @deprecated use {@link #psModel(NaruModelContext)} */
+    @Deprecated
     default List<NaruModelPsResult> psModel(NaruSession session) {
-        throw new NIllegalArgumentException(NMsg.ofC("not supported unload for %s", NLiteral.of(name())));
+        return psModel(NaruModelContext.of(session));
     }
 }

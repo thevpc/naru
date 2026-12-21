@@ -277,9 +277,24 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
         }
         return true;
     }
+
+    /**
+     * Whether the endpoint was explicitly pointed somewhere ({@code url} param).
+     * An explicit endpoint — a local vLLM, llama.cpp, Ollama or a private gateway —
+     * often needs no API key; the "API key not set" guard belongs to the cloud
+     * provider defaults, not to a self-hosted endpoint the caller chose.
+     */
+    protected boolean hasExplicitEndpoint(NaruModelContext context) {
+        return !NBlankable.isBlank(configValue("url", context).orNull());
+    }
+
+    protected boolean canListModels(NaruModelContext context) {
+        return isApiKeySet(context) || hasExplicitEndpoint(context);
+    }
+
     @Override
     public List<String> findModelIds(NaruModelContext context) {
-        if (!isApiKeySet(context)) {
+        if (!canListModels(context)) {
             return Collections.emptyList();
         }
         return findModelIdsWithLiveFallback(context, new ArrayList<>());
@@ -349,7 +364,7 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
         // so the keyless case is named rather than assumed and a local server is never told it
         // needs an API key.
         String[] declared = defaultEnvKey();
-        if (declared != null && declared.length > 0 && !isApiKeySet(context)) {
+        if (declared != null && declared.length > 0 && !isApiKeySet(context) && !hasExplicitEndpoint(context)) {
             return "API key not set";
         }
         return null;
@@ -357,7 +372,8 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
 
     protected List<String> fetchLiveModelIds(NaruModelContext context) {
         String apiKey = apiKey(context).orNull();
-        if (NBlankable.isBlank(apiKey)) {
+        boolean anonymous = NBlankable.isBlank(apiKey);
+        if (anonymous && !hasExplicitEndpoint(context)) {
             storeError(context, "API key not set");
             return Collections.emptyList();
         }
@@ -376,8 +392,8 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
         // the listing is a wire-level GET: auth header and parse shape belong to
         // the wire class, not to the provider (openai: Bearer + data[].id;
         // anthropic: x-api-key; native gemini: x-goog-api-key + models[].name)
-        String authHeaderName;
-        String authHeaderValue;
+        String authHeaderName = null;
+        String authHeaderValue = null;
         Function<NElement, List<String>> idParser;
         if (NaruModelProtocolAnthropicCompat.PROTOCOL_ID.equalsIgnoreCase(protocolId)) {
             authHeaderName = NaruModelProtocolAnthropicCompat.authHeaderName();
@@ -398,8 +414,10 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
                     .baseUri(resolvedBaseUrl(context, protocolId));
 
             NHttpRequest request = http.GET(path)
-                    .timeout(NDuration.ofSeconds(10))
-                    .header(authHeaderName, authHeaderValue);
+                    .timeout(NDuration.ofSeconds(10));
+            if (!anonymous && !NBlankable.isBlank(authHeaderValue)) {
+                request.header(authHeaderName, authHeaderValue);
+            }
 
             NHttpResponse response = request.run();
             if (response.isError()) {
@@ -431,7 +449,7 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
     }
 
     protected List<String> findModelIdsWithLiveFallback(NaruModelContext context, List<String> staticFallback) {
-        if (!isApiKeySet(context)) {
+        if (!canListModels(context)) {
             return Collections.emptyList();
         }
         long now = System.currentTimeMillis();

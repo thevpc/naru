@@ -177,30 +177,30 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
     }
 
     @Override
-    public void unloadModel(NaruModelKey key, NaruSession session) {
+    public void unloadModel(NaruModelKey key, NaruModelContext context) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", key.model());
         body.put("keep_alive", 0);
         NHttpClient http = NHttpClient.of()
-                .connectTimeout(connectTimeout(NaruModelContext.of(session)))
-                .baseUri(baseUrl(NaruModelContext.of(session)));
+                .connectTimeout(connectTimeout(context))
+                .baseUri(baseUrl(context));
         NHttpRequest request = http.POST("api/generate")
-                .timeout(readTimeout(NaruModelContext.of(session)))
+                .timeout(readTimeout(context))
                 .jsonRequestBody(body);
         NChronometer chrono = NChronometer.of();
-        NaruModelUtils.logWebRequest(request, NMsg.ofC("uninstall of %s", key), body);
+        NaruModelUtils.logWebRequest(request, NMsg.ofC("unload of %s", key), body);
         NHttpResponse response = request.run().failFast();
         NElement json = response.contentAsJson();
-        NaruModelUtils.logWebResponse(request, NMsg.ofC("uninstall of %s", name()), body, json, chrono);
+        NaruModelUtils.logWebResponse(request, NMsg.ofC("unload of %s", name()), body, json, chrono);
     }
 
     @Override
-    public List<NaruModelPsResult> psModel(NaruSession session) {
+    public List<NaruModelPsResult> psModel(NaruModelContext context) {
         NHttpClient http = NHttpClient.of()
-                .connectTimeout(connectTimeout(NaruModelContext.of(session)))
-                .baseUri(baseUrl(NaruModelContext.of(session)));
+                .connectTimeout(connectTimeout(context))
+                .baseUri(baseUrl(context));
         NHttpRequest request = http.GET("api/ps")
-                .timeout(readTimeout(NaruModelContext.of(session)));
+                .timeout(readTimeout(context));
         NChronometer chrono = NChronometer.of();
         NaruModelUtils.logWebRequest(request, NMsg.ofC("ps of %s", name()), null);
         NHttpResponse response = request.run().failFast();
@@ -222,8 +222,18 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
                 }
             }
         }
-        NaruModelUtils.logWebResponse(request, NMsg.ofC("uninstall of %s", name()), null, json, chrono);
+        NaruModelUtils.logWebResponse(request, NMsg.ofC("ps of %s", name()), null, json, chrono);
         return results;
+    }
+
+    @Override
+    public void unloadModel(NaruModelKey key, NaruSession session) {
+        unloadModel(key, NaruModelContext.of(session));
+    }
+
+    @Override
+    public List<NaruModelPsResult> psModel(NaruSession session) {
+        return psModel(NaruModelContext.of(session));
     }
 
     private NaruModelCapabilities parseCapabilities(NElement root) {
