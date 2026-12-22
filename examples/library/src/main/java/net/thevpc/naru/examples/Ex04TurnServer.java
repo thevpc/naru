@@ -3,11 +3,9 @@ package net.thevpc.naru.examples;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import net.thevpc.naru.api.agent.NaruInput;
-import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruRole;
-import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruSessionHandle;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
@@ -106,15 +104,6 @@ public class Ex04TurnServer {
     /** Collects what the model said during one turn. A real host would stream it instead. */
     static class TurnCapture implements NaruInteraction {
         private final StringBuilder answer = new StringBuilder();
-
-        @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
-        public void requestInput(NaruInputRequest request) {
-            // the handle answers input requests from submit(); nothing to do here
-        }
 
         @Override
         public synchronized void write(NaruLogMode mode, NMsg message) {

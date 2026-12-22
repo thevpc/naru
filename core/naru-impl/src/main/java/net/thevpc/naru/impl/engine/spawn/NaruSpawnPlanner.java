@@ -210,6 +210,22 @@ public final class NaruSpawnPlanner {
                 mergeEnvSeed(envMap, e.getKey(), NaruSpawnSeed.of(e.getValue(), envSource));
             }
         }
+        // An explicit /start --thinking is a flag, so it wins over an inherited
+        // env snapshot. This is the "caller decides the transfer policy" half of
+        // the spawn contract: the routine never carries a thinking value of its
+        // own, and `default` revokes what inheritance would have given.
+        if (spec.thinking() != null) {
+            String key = net.thevpc.naru.api.model.NaruThinkingConfig.THINKING_KEY;
+            if (net.thevpc.naru.api.model.NaruThinkingSetting.DEFAULT.format()
+                    .equalsIgnoreCase(spec.thinking())) {
+                // "default" is the revoke spelling: drop what inheritance would
+                // have handed the child, so it follows the session/model again.
+                envMap.remove(key);
+            } else {
+                envMap.put(key,
+                        NaruSpawnSeed.of(NElement.ofString(spec.thinking()), NaruSpawnSource.FLAG));
+            }
+        }
 
         // ── user labels ─────────────────────────────────────────────────────
         Map<String, NaruSpawnSeed<String>> labelAdds = new LinkedHashMap<>();

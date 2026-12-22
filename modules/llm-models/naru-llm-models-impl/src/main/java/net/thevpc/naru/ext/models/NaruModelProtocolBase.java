@@ -258,14 +258,27 @@ public class NaruModelProtocolBase implements NaruModelProtocol {
      * inheriting an invented "off".
      */
     protected NaruModelRequest applyThinking(NaruModelRequest mrequest, NaruModelContext context) {
-        NOptional<Boolean> thinking = NaruThinkingConfig.find(context);
-        if (thinking == null || !thinking.isPresent()) {
-            return mrequest;
+        NaruThinkingSetting.Stored stored = NaruThinkingConfig.findStored(context)
+                .orElse(new NaruThinkingSetting.Stored(NaruThinkingSetting.DEFAULT, null));
+        NaruThinkingCapability capability = capabilities == null
+                ? NaruThinkingCapability.none() : capabilities.thinkingCapability();
+        NaruThinkingResolution resolution = NaruThinkingResolver.resolveStored(
+                stored.setting(), capability,
+                NaruThinkingPolicy.from(context),
+                NaruThinkingTuning.from(context));
+        if (stored.warning() != null) {
+            java.util.List<String> notes = new java.util.ArrayList<>(resolution.notes());
+            notes.add(stored.warning());
+            resolution = new NaruThinkingResolution(resolution.setting(), resolution.capability(),
+                    resolution.policy(), resolution.request(), resolution.warnings(),
+                    resolution.error(), notes);
         }
-        Map<String, NElement> env = new HashMap<>(
-                mrequest.env() == null ? Collections.emptyMap() : mrequest.env());
-        env.put(NaruThinkingConfig.THINKING_KEY, NElement.ofBoolean(thinking.get()));
-        return mrequest.withEnv(env);
+        NaruModelRequest request = mrequest.withThinkingResolution(resolution);
+        NaruThinkingSupport.announceOnce(context, resolution);
+        if (resolution.hasError()) {
+            context.notice(NMsg.ofC("thinking: %s", resolution.error()).asWarning());
+        }
+        return request;
     }
 
     /**

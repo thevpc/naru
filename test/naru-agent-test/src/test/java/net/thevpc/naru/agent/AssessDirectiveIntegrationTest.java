@@ -86,10 +86,6 @@ public class AssessDirectiveIntegrationTest {
         }
 
         @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
         public void requestInput(NaruInputRequest request) {
             request.cancel("test");
         }
@@ -108,8 +104,5 @@ public class AssessDirectiveIntegrationTest {
             }
         }
 
-        @Override
-        public void close() {
-        }
     }
 }

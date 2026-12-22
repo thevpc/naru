@@ -67,8 +67,15 @@ public class NaruAnthropicRequestSerializer implements NaruCacheAwareRequestSeri
 
         body.set("model", model.model());
 
-        // max_tokens is mandatory in the Anthropic Messages API
+        // max_tokens is mandatory in the Anthropic Messages API, and must be
+        // strictly greater than a thinking budget. The budget wins over a smaller
+        // configured output limit rather than producing a 400.
         int maxTokens = model.maxTokens() != null ? model.maxTokens() : DEFAULT_MAX_TOKENS;
+        int thinkingBudget = thinkingBudget(request);
+        String effort = effortLevel(request);
+        if (thinkingBudget > 0 && maxTokens <= thinkingBudget) {
+            maxTokens = thinkingBudget + Math.max(1024, thinkingBudget / 4);
+        }
         body.set("max_tokens", maxTokens);
 
         Set<Integer> marked = markedSegments(plan);
@@ -121,12 +128,50 @@ public class NaruAnthropicRequestSerializer implements NaruCacheAwareRequestSeri
             body.set("tools", toolList.build());
         }
 
-        // Standard hyper-parameters at the root
-        if (model.temperature() != null) {
-            body.set("temperature", model.temperature());
+        NaruThinkingRequest thinkingRequest = request.thinkingResolution() == null
+                ? NaruThinkingRequest.nothing()
+                : request.thinkingResolution().request();
+        boolean activeThinking = thinkingBudget > 0
+                || thinkingRequest.thinkingType() == NaruThinkingRequest.ThinkingType.MODE
+                || thinkingRequest.thinkingType() == NaruThinkingRequest.ThinkingType.ENABLED
+                || effort != null;
+        if (thinkingBudget > 0) {
+            body.set("thinking", NElement.ofObjectBuilder()
+                    .set("type", "enabled")
+                    .set("budget_tokens", thinkingBudget)
+                    .set("display", "summarized")
+                    .build());
+        } else if (effort != null || thinkingRequest.thinkingType() == NaruThinkingRequest.ThinkingType.MODE) {
+            String mode = thinkingRequest.thinkingType() == NaruThinkingRequest.ThinkingType.MODE
+                    ? thinkingRequest.mode() : "adaptive";
+            body.set("thinking", NElement.ofObjectBuilder()
+                    .set("type", mode)
+                    .set("display", "summarized")
+                    .build());
+            if (effort != null) {
+                body.set("output_config", NElement.ofObjectBuilder()
+                        .set("effort", effort)
+                        .build());
+            }
+        } else if (thinkingRequest.thinkingType() == NaruThinkingRequest.ThinkingType.DISABLED) {
+            boolean betweenTools = request.thinkingResolution().capability().modes().stream()
+                    .anyMatch(x -> x.equalsIgnoreCase("between_tools")
+                            || x.equalsIgnoreCase("between-tools"));
+            body.set("thinking", NElement.ofObjectBuilder()
+                    .set("type", betweenTools ? "between_tools" : "disabled")
+                    .build());
         }
-        if (model.nucleusThreshold() != null) {
-            body.set("top_p", model.nucleusThreshold());
+
+        // Sampling is restricted while thinking is active. Some Claude 5 models
+        // ignore the keys rather than rejecting them; removing them is the one
+        // behaviour that works on both generations.
+        if (!activeThinking) {
+            if (model.temperature() != null) {
+                body.set("temperature", model.temperature());
+            }
+            if (model.nucleusThreshold() != null) {
+                body.set("top_p", model.nucleusThreshold());
+            }
         }
         if (model.stop() != null && !model.stop().isEmpty()) {
             NArrayElementBuilder stopArr = NElement.ofArrayBuilder();
@@ -137,6 +182,38 @@ public class NaruAnthropicRequestSerializer implements NaruCacheAwareRequestSeri
         }
 
         return body.build();
+    }
+
+    /**
+     * The token budget this request asks Anthropic to spend, or 0 for none.
+     * A level has already been translated to a budget by the resolver when the
+     * capability is a BUDGET; a toggle maps to the ordinary default/maximum.
+     */
+    private static int thinkingBudget(NaruModelRequest request) {
+        NaruThinkingResolution resolution = request.thinkingResolution();
+        if (resolution == null || resolution.hasError()) {
+            return 0;
+        }
+        NaruThinkingRequest r = resolution.request();
+        if (r.depthType() == NaruThinkingRequest.DepthType.BUDGET
+                && r.thinkingType() != NaruThinkingRequest.ThinkingType.DISABLED) {
+            return Math.max(0, r.budget());
+        }
+        return 0;
+    }
+
+    /** The adaptive effort level, when depth is a ladder. */
+    private static String effortLevel(NaruModelRequest request) {
+        NaruThinkingResolution resolution = request.thinkingResolution();
+        if (resolution == null || resolution.hasError()) {
+            return null;
+        }
+        NaruThinkingRequest r = resolution.request();
+        if (r.depthType() == NaruThinkingRequest.DepthType.LEVEL
+                && resolution.capability().depthScope() == NaruThinkingCapability.Scope.WHOLE_RESPONSE) {
+            return r.level();
+        }
+        return null;
     }
 
     /**

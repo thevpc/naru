@@ -51,6 +51,25 @@ public class NaruOpenAiResponseParserTest {
     }
 
     @Test
+    public void mistralReasoningContentChunkListIsSplitIntoThinkingAndAnswer() {
+        NaruResponse r = parse("{\n" +
+                "  \"choices\": [{\n" +
+                "    \"index\": 0,\n" +
+                "    \"finish_reason\": \"stop\",\n" +
+                "    \"message\": {\n" +
+                "      \"role\": \"assistant\",\n" +
+                "      \"content\": [\n" +
+                "        {\"type\":\"thinking\", \"thinking\":[{\"type\":\"text\",\"text\":\"reasoned\"}]},\n" +
+                "        {\"type\":\"text\", \"text\":\"answer\"}\n" +
+                "      ]\n" +
+                "    }\n" +
+                "  }]\n" +
+                "}");
+        Assertions.assertEquals(NMsg.ofP("answer"), r.getMessage().getContent());
+        Assertions.assertEquals("reasoned", r.getMessage().getThinking());
+    }
+
+    @Test
     public void testToolCallsFinishReason() {
         NaruResponse r = parse("{\n" +
                 "  \"id\": \"chatcmpl-02\",\n" +

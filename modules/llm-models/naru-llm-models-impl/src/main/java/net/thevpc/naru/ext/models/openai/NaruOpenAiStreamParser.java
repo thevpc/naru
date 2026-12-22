@@ -77,6 +77,7 @@ public class NaruOpenAiStreamParser extends NaruSseResponseParser {
     private int evalTokens = -1;
     private int cacheReadTokens = -1;
     private int cacheWriteTokens = -1;
+    private int thinkingTokens = -1;
     private boolean sawToolCalls;
 
     public NaruOpenAiStreamParser(String provider, NaruStreamHandler handler, NaruModelConfig model) {
@@ -155,10 +156,41 @@ public class NaruOpenAiStreamParser extends NaruSseResponseParser {
             pipeline.feedNativeThinking(reasoning);
         }
 
-        String content = delta.getStringValue("content").orNull();
-        if (content != null && !content.isEmpty()) {
-            deliveredContent = true;
-            pipeline.feed(content);
+        NElement contentElement = delta.get("content").orNull();
+        if (contentElement != null && contentElement.isArray()) {
+            // Mistral-style streaming: a chunk list during/after thinking.
+            for (NElement chunk : contentElement.asArray().get()) {
+                NObjectElement c = chunk.asObject().orNull();
+                if (c == null) {
+                    continue;
+                }
+                if ("thinking".equalsIgnoreCase(c.getStringValue("type").orElse("text"))) {
+                    NElement inner = c.get("thinking").orNull();
+                    if (inner != null && inner.isArray()) {
+                        for (NElement part : inner.asArray().get()) {
+                            NObjectElement p = part.asObject().orNull();
+                            String t = p == null ? part.asStringValue().orNull()
+                                    : p.getStringValue("text").orNull();
+                            if (t != null && !t.isEmpty()) {
+                                deliveredContent = true;
+                                pipeline.feedNativeThinking(t);
+                            }
+                        }
+                    }
+                } else {
+                    String t = c.getStringValue("text").orNull();
+                    if (t != null && !t.isEmpty()) {
+                        deliveredContent = true;
+                        pipeline.feed(t);
+                    }
+                }
+            }
+        } else {
+            String content = contentElement == null ? null : contentElement.asStringValue().orNull();
+            if (content != null && !content.isEmpty()) {
+                deliveredContent = true;
+                pipeline.feed(content);
+            }
         }
 
         NArrayElement calls = delta.getArray("tool_calls").orNull();
@@ -214,6 +246,15 @@ public class NaruOpenAiStreamParser extends NaruSseResponseParser {
             if (cached >= 0) {
                 cacheReadTokens = cached;
                 cacheWriteTokens = 0;
+            }
+        }
+        // Reasoning is a breakdown of completion tokens, and the final usage
+        // frame is the only frame that carries it.
+        NObjectElement completion = usage.getObject("completion_tokens_details").orNull();
+        if (completion != null) {
+            int reasoning = completion.getIntValue("reasoning_tokens").orElse(-1);
+            if (reasoning >= 0) {
+                thinkingTokens = reasoning;
             }
         }
     }
@@ -289,6 +330,7 @@ public class NaruOpenAiStreamParser extends NaruSseResponseParser {
         response.setEvalTokens(evalTokens);
         response.setCacheReadTokens(cacheReadTokens);
         response.setCacheWriteTokens(cacheWriteTokens);
+        response.setThinkingTokens(thinkingTokens);
         return response;
     }
 

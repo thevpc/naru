@@ -178,6 +178,33 @@ public final class NaruModelRegistrationRules {
             }
         }
 
+        // A thinking declaration is parsed where it is used, but a typo must fail
+        // at the write, not silently degrade every call made through this endpoint.
+        String declaredThinking = builder.rawThinkingCapabilityForValidation();
+        NaruThinkingCapability declaredCapability = null;
+        if (!NBlankable.isBlank(declaredThinking)) {
+            try {
+                declaredCapability = NaruThinkingCapability.parse(declaredThinking);
+            } catch (RuntimeException e) {
+                return fail(problems, "invalid --thinking-capability: " + e.getMessage());
+            }
+        }
+        String declaredDefault = builder.rawThinkingDefaultForValidation();
+        if (!NBlankable.isBlank(declaredDefault)) {
+            try {
+                NaruThinkingSetting setting = NaruThinkingSetting.parse(declaredDefault);
+                if (declaredCapability != null) {
+                    NaruThinkingResolution resolution = NaruThinkingResolver.resolve(
+                            setting, declaredCapability, NaruThinkingPolicy.LENIENT);
+                    if (resolution.hasError()) {
+                        return fail(problems, "invalid --thinking-default: " + resolution.error());
+                    }
+                }
+            } catch (RuntimeException e) {
+                return fail(problems, "invalid --thinking-default: " + e.getMessage());
+            }
+        }
+
         NaruModelRegistration reg;
         try {
             reg = builder.build();

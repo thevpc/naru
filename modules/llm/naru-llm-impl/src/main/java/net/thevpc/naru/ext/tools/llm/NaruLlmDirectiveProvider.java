@@ -10,6 +10,7 @@ public class NaruLlmDirectiveProvider extends NaruDirectiveProviderBase {
         // stats directive moved to naru-budget extension
 
         this.registerDirective(new NaruModelDirective());
+        this.registerDirective(new NaruThinkingDirective());
         this.registerDirective(new NaruModeDirective());
         this.registerDirective(new NaruHistoryDirective());
         // /skill moved to the naru-skills extension, which owns the state it reports on

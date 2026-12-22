@@ -50,6 +50,9 @@ public class NaruGeminiNativeResponseParser implements NElementDeserializer<Naru
             // Gemini reports reasoning ("thoughts") outside candidatesTokenCount
             // but bills it as output, so normalize evalTokens to include it.
             int thoughts = usage.getIntValue("thoughtsTokenCount").orElse(-1);
+            if (thoughts >= 0) {
+                response.setThinkingTokens(thoughts);
+            }
             int outputTokens = candidates + Math.max(0, thoughts);
             response.setPromptTokens(promptTokens);
             response.setEvalTokens(outputTokens);

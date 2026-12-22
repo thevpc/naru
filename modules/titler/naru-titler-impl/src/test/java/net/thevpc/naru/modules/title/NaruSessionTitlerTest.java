@@ -226,7 +226,7 @@ public class NaruSessionTitlerTest {
     /** A main task whose stored history is one user turn, talking through the expensive model. */
     private static NaruTask taskWithFirstMessage(NaruSessionImpl session) {
         NaruTask task = session.newTask(NaruTaskSpec.of());
-        task.setModel(new NaruModelConfig(PROVIDER, PRICY));
+        task.model(new NaruModelConfig(PROVIDER, PRICY));
         task.addHistory(NaruMessage.user("how do I resize a partition on lvm"));
         return task;
     }

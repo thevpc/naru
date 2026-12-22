@@ -22,6 +22,10 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# Python bytecode caches (skill test fixtures invoke Python)
+__pycache__/
+*.pyc
 /.crush/
 /app/target/
 /core/naru-api/target/

@@ -4,7 +4,6 @@ import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruOutput;
-import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
@@ -60,10 +59,6 @@ public class NaruStreamInputTest {
         @Override
         public String name() {
             return "routing";
-        }
-
-        @Override
-        public void open(NaruSession session) {
         }
 
         @Override

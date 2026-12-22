@@ -339,7 +339,7 @@
 //        FakeModel model = new FakeModel(new FakeModel.Profile(chunks, 20, gap, true, 0));
 //        s.registry().registerModelProvider(model.provider());
 //        NaruTask task = s.newTask(NaruTaskSpec.of().statements("smoke-stream"));
-//        task.setModel(new NaruModelConfig("fake", "fake-model"));
+//        task.model(new NaruModelConfig("fake", "fake-model"));
 //        log.add("stream load: fake provider, " + chunks + " chunks x " + model.profile().chunkChars()
 //                + " chars every " + gap + " ms, emitted twice (thinking then answer) = about "
 //                + seconds + " s, " + (chunks * 2L * model.profile().chunkChars() / 1024) + " KiB");

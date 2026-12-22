@@ -4,6 +4,8 @@ import net.thevpc.naru.api.agent.NaruRole;
 import net.thevpc.naru.api.model.*;
 import net.thevpc.naru.api.registry.NaruToolParameter;
 import net.thevpc.naru.api.registry.NaruToolSchema;
+import net.thevpc.naru.ext.models.thinking.NaruOpenAiThinkingWire;
+import net.thevpc.naru.ext.models.thinking.NaruThinkingWire;
 import net.thevpc.nuts.elem.NArrayElementBuilder;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementWriter;
@@ -12,6 +14,22 @@ import net.thevpc.nuts.elem.NObjectElementBuilder;
 import java.util.*;
 
 public class NaruOpenAiRequestSerializer implements NaruModelRequestSerializer {
+
+    private final NaruThinkingWire thinkingWire;
+    private final boolean includeReasoningContent;
+
+    public NaruOpenAiRequestSerializer() {
+        this(NaruOpenAiThinkingWire.INSTANCE, false);
+    }
+
+    public NaruOpenAiRequestSerializer(NaruThinkingWire thinkingWire) {
+        this(thinkingWire, false);
+    }
+
+    public NaruOpenAiRequestSerializer(NaruThinkingWire thinkingWire, boolean includeReasoningContent) {
+        this.thinkingWire = thinkingWire == null ? NaruThinkingWire.NONE : thinkingWire;
+        this.includeReasoningContent = includeReasoningContent;
+    }
 
     @Override
     public NElement serialize(NaruModelRequest request, NaruModelConfig model, NaruModelContext context) {
@@ -75,6 +93,9 @@ public class NaruOpenAiRequestSerializer implements NaruModelRequestSerializer {
             body.set("top_logprobs", 1);
         }
 
+        // The provider preset owns the dialect; the serializer only asks it once.
+        thinkingWire.apply(body, request.thinkingResolution(), model, context);
+
         return body.build();
     }
 
@@ -104,6 +125,13 @@ public class NaruOpenAiRequestSerializer implements NaruModelRequestSerializer {
         NObjectElementBuilder msgObj = NElement.ofObjectBuilder();
         msgObj.set("role", m.getRole().id());
         msgObj.set("content", m.getFilteredContent() != null ? m.getFilteredContent() : "");
+        if (includeReasoningContent && m.getRole() == NaruRole.assistant
+                && m.getThinking() != null && !m.getThinking().isEmpty()) {
+            // DeepSeek and Kimi require the previous assistant turns'
+            // reasoning_content to be replayed when the request carries tools;
+            // dropping it is an HTTP 400, not a lossy optimization.
+            msgObj.set("reasoning_content", m.getThinking());
+        }
 
         // 1. Tool Message Execution Outputs
         if (m.getRole() == NaruRole.tool) {

@@ -153,7 +153,7 @@ public class NaruToolCallLifecycleTest {
      * be reached has to select one, exactly as a user does.
      */
     private static void pickModel(NaruTask task) {
-        task.setModel(new NaruModelConfig("fake", "fake-model"));
+        task.model(new NaruModelConfig("fake", "fake-model"));
     }
 
     private static NaruTask run(NaruSession s, String prompt) {

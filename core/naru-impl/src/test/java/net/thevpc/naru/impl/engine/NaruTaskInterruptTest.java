@@ -330,7 +330,7 @@ public class NaruTaskInterruptTest {
                 .build();
         session.registry().registerModelProvider(new FakeProvider(protocol));
         NaruTask task = session.newTask(NaruTaskSpec.of().statements("noop"));
-        task.setModel(new NaruModelConfig("fake", "fake-model"));
+        task.model(new NaruModelConfig("fake", "fake-model"));
         if (protocol instanceof InterruptingProtocol interrupting) {
             interrupting.target = () -> task;
         }

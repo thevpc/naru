@@ -46,10 +46,6 @@ public class NaruSessionCommandTest {
         }
 
         @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
         public void requestInput(NaruInputRequest request) {
             requests.add(request);
         }
@@ -64,9 +60,6 @@ public class NaruSessionCommandTest {
             outputs.add(mode + " " + fragment);
         }
 
-        @Override
-        public void close() {
-        }
     }
 
     private static NaruSession newSession(Recorder host) {

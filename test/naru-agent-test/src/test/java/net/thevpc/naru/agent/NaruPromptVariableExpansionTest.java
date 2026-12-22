@@ -87,7 +87,7 @@ public class NaruPromptVariableExpansionTest {
         s.registry().registerModelProvider(recorder);
         NaruTask task = s.newTask(spec);
         recorder.taskId = task.id();
-        task.setModel(new NaruModelConfig(Recorder.NAME, "m"));
+        task.model(new NaruModelConfig(Recorder.NAME, "m"));
         s.start();
         task.unhold();
         assertTrue(task.await(Duration.ofSeconds(120)), () -> "the script did not finish: status="

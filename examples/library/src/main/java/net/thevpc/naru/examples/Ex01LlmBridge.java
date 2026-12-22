@@ -11,7 +11,6 @@ import net.thevpc.naru.api.model.NaruResponse;
 import net.thevpc.naru.api.model.NaruScriptedModelProvider;
 import net.thevpc.naru.examples.support.Examples;
 import net.thevpc.nuts.Nuts;
-import net.thevpc.nuts.ext.NServiceLoader;
 
 import java.util.List;
 import java.util.Map;
@@ -42,8 +41,7 @@ public class Ex01LlmBridge {
                 .when("haiku", "Old code wakes at dawn / one interface, many tongues / the JVM hums");
 
         Map<String, NaruModelProvider> providers = new TreeMap<>();
-        for (NaruModelProvider p : NServiceLoader.of(NaruModelProvider.class, null,
-                Thread.currentThread().getContextClassLoader()).loadAll(null)) {
+        for (NaruModelProvider p : NaruModelProvider.all()) {
             providers.put(p.name(), p);
         }
         // a provider is a plain object: with no workspace there is no registry, so it is simply

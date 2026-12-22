@@ -41,8 +41,20 @@ public class NaruModelProtocolOpenAICompat extends NaruModelProtocolBase {
     }
 
     public NaruModelProtocolOpenAICompat(NaruModelProvider provider, NaruModelConfig model, String configPrefix, String chatPath, NaruModelCapabilities capabilities, String defaultBaseUrl, boolean local, NDuration defaultReadTimeout) {
+        this(provider, model, configPrefix, chatPath, capabilities, defaultBaseUrl, local, defaultReadTimeout,
+                new NaruOpenAiRequestSerializer());
+    }
+
+    /**
+     * The constructor a provider dialect uses to supply its own request
+     * serializer (and therefore its own thinking wire).
+     */
+    protected NaruModelProtocolOpenAICompat(NaruModelProvider provider, NaruModelConfig model, String configPrefix,
+                                            String chatPath, NaruModelCapabilities capabilities,
+                                            String defaultBaseUrl, boolean local, NDuration defaultReadTimeout,
+                                            NaruModelRequestSerializer serializer) {
         super(provider, model, configPrefix, chatPath, capabilities,
-                new NaruOpenAiRequestSerializer(),
+                serializer == null ? new NaruOpenAiRequestSerializer() : serializer,
                 new NaruOpenAiResponseParser(),
                 local, defaultReadTimeout
         );

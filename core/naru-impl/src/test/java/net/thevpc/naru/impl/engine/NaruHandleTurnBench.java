@@ -1,10 +1,7 @@
 package net.thevpc.naru.impl.engine;
 
 import net.thevpc.naru.api.agent.NaruInput;
-import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
-import net.thevpc.naru.api.agent.NaruLogMode;
-import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.model.NaruMessage;
@@ -14,7 +11,6 @@ import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.ext.NExtensions;
 import net.thevpc.nuts.io.NPath;
-import net.thevpc.nuts.text.NMsg;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -156,24 +152,5 @@ public class NaruHandleTurnBench {
     }
 
     private static final class Silent implements NaruInteraction {
-        @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
-        public void requestInput(NaruInputRequest request) {
-        }
-
-        @Override
-        public void write(NaruLogMode mode, NMsg message) {
-        }
-
-        @Override
-        public void writeStream(NaruLogMode mode, NMsg fragment, boolean end) {
-        }
-
-        @Override
-        public void close() {
-        }
     }
 }

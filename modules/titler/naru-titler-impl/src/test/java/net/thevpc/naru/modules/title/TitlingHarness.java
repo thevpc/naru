@@ -237,7 +237,7 @@ final class TitlingHarness {
     /** The main task, as a front end would have it: foreground and talking through a model. */
     static NaruTask mainTask(NaruSessionImpl session) {
         NaruTaskImpl task = (NaruTaskImpl) session.newTask(NaruTaskSpec.of());
-        task.setModel(new NaruModelConfig(PROVIDER, MODEL));
+        task.model(new NaruModelConfig(PROVIDER, MODEL));
         // fg() is how a host marks the task the user is talking through; the trigger is
         // deliberately limited to that task, so a background child never renames the session
         task.fg();
@@ -251,7 +251,7 @@ final class TitlingHarness {
      */
     static NaruTask unmarkedTask(NaruSessionImpl session) {
         NaruTaskImpl task = (NaruTaskImpl) session.newTask(NaruTaskSpec.of());
-        task.setModel(new NaruModelConfig(PROVIDER, MODEL));
+        task.model(new NaruModelConfig(PROVIDER, MODEL));
         return task;
     }
 

@@ -48,24 +48,81 @@ public final class NaruThinkingConfig {
         return find(NaruModelContext.of(task));
     }
 
-    /** {@link #find(NaruTask)} for any model call, inside a task or not. */
+    /**
+     * The boolean view of the setting, kept because existing callers ask "is
+     * thinking on" rather than "what did the user ask for".
+     *
+     * <p>{@code true}/{@code false} remain accepted for old files. The neutral
+     * forms are read through {@link #findSetting(NaruModelContext)}; an unparseable
+     * literal is reported as absent, never guessed at.
+     */
     public static NOptional<Boolean> find(NaruModelContext context) {
+        NOptional<NaruThinkingSetting> setting = findSetting(context);
+        if (setting == null || !setting.isPresent()) {
+            return NOptional.ofNamedEmpty(NMsg.ofC("'%s' is not set in any scope", THINKING_KEY));
+        }
+        return NOptional.of(setting.get().form() != NaruThinkingSetting.Form.OFF);
+    }
+
+    /**
+     * The neutral setting, or empty when no scope defines one.
+     *
+     * <p>An absent value and a stored {@code default} are different storage states
+     * with the same meaning: both mean "let the model decide". The caller that
+     * needs the source asks {@link NaruTaskConfig#resolve} separately.
+     */
+    public static NOptional<NaruThinkingSetting> findSetting(NaruTask task) {
+        return findSetting(NaruModelContext.of(task));
+    }
+
+    public static NOptional<NaruThinkingSetting> findSetting(NaruModelContext context) {
+        NOptional<NaruThinkingSetting.Stored> stored = findStored(context);
+        return stored.isPresent() ? NOptional.of(stored.get().setting()) : NOptional.ofNamedEmpty("thinking");
+    }
+
+    /**
+     * The stored setting plus any warning produced by reading a legacy or
+     * invalid value. Missing/blank is empty; an unreadable value is
+     * {@code default} with a warning, never an exception and never silently a
+     * different setting.
+     */
+    public static NOptional<NaruThinkingSetting.Stored> findStored(NaruModelContext context) {
         NOptional<NElement> raw = context == null ? null : context.config(THINKING_KEY);
         if (raw == null || !raw.isPresent()) {
             return NOptional.ofNamedEmpty(NMsg.ofC("'%s' is not set in any scope", THINKING_KEY));
         }
-        Boolean parsed = NLiteral.of(NaruTaskConfig.toText(raw.orNull())).asBoolean().orElse(null);
-        if (parsed == null) {
-            // Present but not a boolean: model.thinking=maybe must not silently
-            // read as false and quietly switch reasoning off.
-            return NOptional.ofNamedEmpty(NMsg.ofC("'%s' is not a boolean", THINKING_KEY));
+        NElement element = raw.orNull();
+        if (element == null || element.isNull()) {
+            return NOptional.ofNamedEmpty(NMsg.ofC("'%s' is null", THINKING_KEY));
         }
-        return NOptional.of(parsed);
+        String text = NaruTaskConfig.toText(element);
+        if (element.isBoolean()) {
+            return NOptional.of(new NaruThinkingSetting.Stored(
+                    Boolean.TRUE.equals(element.asBooleanValue().orNull())
+                            ? NaruThinkingSetting.AUTO : NaruThinkingSetting.OFF, null));
+        }
+        return NOptional.of(NaruThinkingSetting.parseStored(text));
     }
 
-    /** Whether thinking is on, counting "unset" as on. */
+    /**
+     * Whether thinking is on, including a model-registration default and the
+     * capability's {@code thinksByDefault}. Used by the think tool, so a model
+     * whose registration defaults to {@code off} does not get a reasoning tool.
+     */
     public static boolean isEnabled(NaruTask task) {
-        return find(task).orElse(Boolean.TRUE);
+        if (task == null || task.model() == null) {
+            // No model chosen yet: do not remove a tool because the capability is
+            // unknown. This preserves the pre-existing unset behaviour.
+            return find(task).orElse(Boolean.TRUE);
+        }
+        NaruThinkingSetting setting = NaruThinkingSupport.setting(task);
+        if (setting.isOff()) {
+            return false;
+        }
+        if (setting.isDefault()) {
+            return NaruThinkingSupport.capability(task).thinksByDefault();
+        }
+        return true;
     }
 
     /** Whether thinking is on for this call, counting "unset" as on. */

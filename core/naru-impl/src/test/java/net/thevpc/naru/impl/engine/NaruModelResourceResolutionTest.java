@@ -99,7 +99,7 @@ public class NaruModelResourceResolutionTest {
                 .build();
         session.registry().registerModelProvider(new FakeProvider());
         NaruTask task = session.newTask(NaruTaskSpec.of());
-        task.setModel(new NaruModelConfig("fake", MODEL));
+        task.model(new NaruModelConfig("fake", MODEL));
         return task;
     }
 

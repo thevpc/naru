@@ -512,6 +512,23 @@ public interface NaruSession {
     NaruSession unsetSessionEnv(String key);
 
     /**
+     * The session-level thinking default in neutral form. A task override still
+     * wins; this is the value a new task inherits.
+     */
+    default net.thevpc.naru.api.model.NaruThinkingSetting thinkingSetting() {
+        return net.thevpc.naru.api.model.NaruThinkingSupport.setting(this);
+    }
+
+    /**
+     * Sets the session-level thinking default. The same validation and event path
+     * as a task change, with {@code taskId = -1} in the payload.
+     */
+    default net.thevpc.naru.api.model.NaruThinkingResolution thinking(
+            net.thevpc.naru.api.model.NaruThinkingSetting setting) {
+        return net.thevpc.naru.api.model.NaruThinkingSupport.setSession(this, setting);
+    }
+
+    /**
      * Sets a session environment variable.
      *
      * @param key the environment variable key, must not be null

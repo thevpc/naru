@@ -97,21 +97,19 @@ public class NaruOllamaThinkRequestTest {
     }
 
     @Test
-    public void aReasoningModelIsAskedToThink() {
+    public void defaultSendsNoThinkField() {
         NaruModelRequest prepared = protocol(true)
                 .preprocessRequest(request(new HashMap<>()), null);
-        Assertions.assertTrue(prepared.env().get(NaruModelProtocolOllamaNative.THINK_ENV)
-                .asBooleanValue().orElse(false),
-                "the model's declared capability is the only reliable answer available");
+        Assertions.assertFalse(prepared.env().containsKey(NaruModelProtocolOllamaNative.THINK_ENV),
+                "default means send nothing and let Ollama use its model default");
     }
 
     @Test
-    public void aPlainModelIsNotAskedToThink() {
+    public void aPlainModelAlsoUsesTheProviderDefaultWhenNothingIsSet() {
         NaruModelRequest prepared = protocol(false)
                 .preprocessRequest(request(new HashMap<>()), null);
-        Assertions.assertFalse(prepared.env().get(NaruModelProtocolOllamaNative.THINK_ENV)
-                .asBooleanValue().orElse(true),
-                "Ollama rejects a request that insists on thinking from a model that cannot");
+        Assertions.assertFalse(prepared.env().containsKey(NaruModelProtocolOllamaNative.THINK_ENV),
+                "NARU must not invent a think field for a model it knows nothing about");
     }
 
     @Test

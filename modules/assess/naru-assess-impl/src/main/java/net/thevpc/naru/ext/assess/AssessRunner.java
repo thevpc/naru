@@ -305,10 +305,6 @@ public final class AssessRunner {
         }
 
         @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
         public void requestInput(NaruInputRequest request) {
             // an assessment never has a human: record the question and refuse so the run cannot hang
             questions.incrementAndGet();
@@ -359,10 +355,6 @@ public final class AssessRunner {
                     toolErrors.incrementAndGet();
                 }
             }
-        }
-
-        @Override
-        public void close() {
         }
 
         @Override

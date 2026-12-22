@@ -38,6 +38,18 @@ public class NaruOllamaNativeRequestSerializer implements NaruModelRequestSerial
             NElement think = request.env().get(NaruModelProtocolOllamaNative.THINK_ENV);
             if (think != null && think.isBoolean()) {
                 body.set("think", think.asBooleanValue().orElse(false));
+            } else if (think != null && think.isAnyString()) {
+                // gpt-oss-style models accept a level name from /api/show; sending
+                // an unsupported one is the model's fallback, not a 400. The marker
+                // says the name came from the model; without it only the common
+                // vocabulary is trusted, so a typo is omitted rather than sent.
+                String level = think.asStringValue().orNull();
+                NElement marked = request.env().get(NaruModelProtocolOllamaNative.THINK_LEVEL_ENV);
+                boolean declaredLevel = marked != null && marked.isBoolean()
+                        && Boolean.TRUE.equals(marked.asBooleanValue().orNull());
+                if (level != null && (declaredLevel || isCommonLevel(level))) {
+                    body.set("think", level);
+                }
             }
         }
 
@@ -87,6 +99,22 @@ public class NaruOllamaNativeRequestSerializer implements NaruModelRequestSerial
         }
 
         return body.build();
+    }
+
+    private static boolean isCommonLevel(String value) {
+        switch (value.toLowerCase(java.util.Locale.ROOT)) {
+            case "none":
+            case "off":
+            case "minimal":
+            case "low":
+            case "medium":
+            case "high":
+            case "xhigh":
+            case "max":
+                return true;
+            default:
+                return false;
+        }
     }
 
     private NElement toNativeToolDefinition(NaruToolDefinitionFunction fct) {

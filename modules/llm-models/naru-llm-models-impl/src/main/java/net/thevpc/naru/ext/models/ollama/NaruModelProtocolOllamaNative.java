@@ -8,6 +8,9 @@ import net.thevpc.naru.api.model.NaruModelProvider;
 import net.thevpc.naru.api.model.NaruResponse;
 import net.thevpc.naru.api.model.NaruStreamHandler;
 import net.thevpc.naru.api.model.NaruThinkingConfig;
+import net.thevpc.naru.api.model.NaruThinkingRequest;
+import net.thevpc.naru.api.model.NaruThinkingResolution;
+import net.thevpc.naru.api.model.NaruThinkingTuning;
 import net.thevpc.naru.ext.models.NaruModelProtocolBase;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.time.NDuration;
@@ -29,6 +32,14 @@ public class NaruModelProtocolOllamaNative extends NaruModelProtocolBase {
      * so a default of {@code true} would break every non-reasoning model.
      */
     public static final String THINK_ENV = "ollama.think";
+
+    /**
+     * Marker that the value in {@link #THINK_ENV} is a level name the model
+     * advertised, not an arbitrary string. Without it the serializer only accepts
+     * the common level vocabulary, which keeps a stray {@code think:"maybe"} from
+     * being sent as a magic word.
+     */
+    public static final String THINK_LEVEL_ENV = "ollama.think.level";
 
     public NaruModelProtocolOllamaNative(NaruModelProvider provider, NaruModelConfig model, String configPrefix, NaruModelCapabilities capabilities) {
         this(provider, model, configPrefix, capabilities, false, null);
@@ -66,15 +77,60 @@ public class NaruModelProtocolOllamaNative extends NaruModelProtocolBase {
         if (request.env() != null && request.env().containsKey(THINK_ENV)) {
             return request;
         }
-        NElement think = request.env() == null ? null : request.env().get(NaruThinkingConfig.THINKING_KEY);
         Map<String, NElement> env = new java.util.HashMap<>(
                 request.env() == null ? java.util.Collections.emptyMap() : request.env());
-        if (think != null && think.isBoolean()) {
-            env.put(THINK_ENV, NElement.ofBoolean(think.asBooleanValue().orElse(false)));
-        } else {
-            env.put(THINK_ENV, NElement.ofBoolean(capabilities.isThinking()));
+        NaruThinkingResolution resolution = request.thinkingResolution();
+        NElement thinkValue = ollamaThink(resolution, context);
+        if (thinkValue != null) {
+            env.put(THINK_ENV, thinkValue);
+            if (thinkValue.isAnyString()) {
+                env.put(THINK_LEVEL_ENV, NElement.ofBoolean(true));
+            }
         }
         return request.withMessages(request.messages()).withEnv(env);
+    }
+
+    /**
+     * Ollama accepts {@code think:true|false} or, for models whose
+     * {@code /api/show} advertises named levels (gpt-oss), one of those names.
+     *
+     * <p>An unset setting is <b>not</b> "do not think" here: Ollama returns no
+     * reasoning at all unless asked, so the capability is the default. This is the
+     * protocol's own default, distinct from the neutral resolution's
+     * {@code NONE_SENT} which means "the setting adds nothing".
+     */
+    private NElement ollamaThink(NaruThinkingResolution resolution, NaruModelContext context) {
+        if (resolution == null || resolution.hasError()) {
+            return null;
+        }
+        NaruThinkingRequest request = resolution.request();
+        if (request.thinkingType() == NaruThinkingRequest.ThinkingType.DISABLED) {
+            return NElement.ofBoolean(false);
+        }
+        boolean canUseLevels = capabilities.thinkingCapability().depthKind()
+                == net.thevpc.naru.api.model.NaruThinkingCapability.DepthKind.LADDER;
+        switch (request.depthType()) {
+            case LEVEL:
+                return canUseLevels ? NElement.ofString(request.level())
+                        : NElement.ofBoolean(true);
+            case BUDGET:
+                if (canUseLevels) {
+                    String level = NaruThinkingTuning.from(context)
+                            .levelForBudget(request.budget(), capabilities.thinkingCapability());
+                    if (level != null) {
+                        return NElement.ofString(level);
+                    }
+                }
+                return NElement.ofBoolean(request.budget() != 0);
+            case NONE_SENT:
+            default:
+                if (request.thinkingType() == NaruThinkingRequest.ThinkingType.ENABLED
+                        || request.thinkingType() == NaruThinkingRequest.ThinkingType.MODE) {
+                    return NElement.ofBoolean(true);
+                }
+                // default: send nothing and let Ollama use its own model default
+                return null;
+        }
     }
 
     @Override

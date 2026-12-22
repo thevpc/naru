@@ -2,7 +2,6 @@ package net.thevpc.naru.desktop.model;
 
 import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
-import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.agent.NaruWorkspaceBuilder;
@@ -12,7 +11,6 @@ import net.thevpc.nuts.io.NIO;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.io.NSystemTerminal;
 import net.thevpc.nuts.spi.base.NSystemTerminalBase;
-import net.thevpc.nuts.text.NMsg;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -186,24 +184,9 @@ class RichTermInvariantTest {
             }
 
             @Override
-            public void open(NaruSession session) {
-            }
-
-            @Override
             public void requestInput(NaruInputRequest request) {
             }
 
-            @Override
-            public void write(NaruLogMode mode, NMsg message) {
-            }
-
-            @Override
-            public void writeStream(NaruLogMode mode, NMsg fragment, boolean end) {
-            }
-
-            @Override
-            public void close() {
-            }
         };
     }
 }

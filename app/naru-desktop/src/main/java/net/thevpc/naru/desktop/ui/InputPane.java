@@ -8,7 +8,6 @@ import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.desktop.model.InputPrompt;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.naru.desktop.util.MsgText;
-import net.thevpc.nuts.elem.NElement;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -53,11 +52,11 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
     private final JButton queued = new JButton("⏳ 0");
     private final JButton model = new JButton("⚡");
     private final JComboBox<String> agentMode = new JComboBox<>();
+    private final ThinkingControl thinking = new ThinkingControl();
     /**
      * True while {@link #refreshModes()} is writing the combo, so its listener can tell that from a click.
      */
     private boolean modeSyncRunning;
-    private final JCheckBox thinking = new JCheckBox("Thinking", true);
     private final JButton attach = new JButton("📎");
     private final TagStrip tagStrip;
     private final JPanel promptPanel = new JPanel(new BorderLayout());
@@ -175,13 +174,8 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             }
         });
         attach.setToolTipText("Attach files to this task conversation");
-        thinking.setToolTipText("Enable or disable thinking for the selected task");
+        thinking.setToolTipText("Thinking for the selected task — the model decides which choices are offered");
         thinking.setOpaque(false);
-        thinking.addActionListener(e -> {
-            NaruTask task = selectedTask();
-            if (task != null) task.setTaskEnv(net.thevpc.naru.api.model.NaruThinkingConfig.THINKING_KEY,
-                    NElement.of(thinking.isSelected()));
-        });
         attach.addActionListener(e -> {
             javax.swing.JFileChooser chooser = new javax.swing.JFileChooser();
             chooser.setMultiSelectionEnabled(true);
@@ -662,8 +656,8 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         var task = session.session().findTask(selectedTaskId).orNull();
         if (task == null) return;
         try {
-            task.setModel(new net.thevpc.naru.api.model.NaruModelConfig(key));
-            // setModel is silent: the status bar's model label only knows what a finished call
+            task.model(new net.thevpc.naru.api.model.NaruModelConfig(key));
+            // changing the model is silent: the status bar's model label only knows what a finished call
             // reported, so the picker has to ask for a re-read.
             session.refreshModelLabel();
         } catch (RuntimeException ex) {
@@ -675,6 +669,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
     public void sessionModelChanged() {
         refreshModels();
         refreshModes();
+        thinking.refresh();
         updateEnabledState();
     }
 
@@ -1493,9 +1488,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         selectedTaskId = taskId;
         tagStrip.setSelectedTaskId(taskId);
         NaruTask task = selectedTask();
-        thinking.setEnabled(task != null);
-        thinking.setSelected(task == null || net.thevpc.naru.api.model.NaruThinkingConfig.find(task)
-                .orElse(Boolean.TRUE));
+        thinking.setTask(task);
         refreshModels();
         refreshModes();
         NaruInputRequest pending = session.pendingRequest();

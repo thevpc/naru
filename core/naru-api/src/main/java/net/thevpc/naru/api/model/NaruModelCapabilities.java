@@ -10,7 +10,25 @@ public interface NaruModelCapabilities extends NToElement {
 
     boolean isTools();
 
-    boolean isThinking();
+    /**
+     * Whether this model can reason at all. Derived from
+     * {@link #thinkingCapability()} so the two can never disagree; an
+     * implementation may still override this, but a capability-aware one does
+     * not need to.
+     */
+    default boolean isThinking() {
+        return thinkingCapability().isThinking();
+    }
+
+    /**
+     * What this model does about thinking: whether it reasons, what control it
+     * exposes, and whether it thinks by default. Implementations that know only
+     * “thinking yes/no” should return a toggle/always capability rather than
+     * leaving the default.
+     */
+    default NaruThinkingCapability thinkingCapability() {
+        return NaruThinkingCapability.none();
+    }
 
     boolean isEmbedding();
 

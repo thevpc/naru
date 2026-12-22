@@ -38,10 +38,6 @@ public class NaruSessionInteractionTest {
         final List<NMsg> output = new CopyOnWriteArrayList<>();
 
         @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
         public void requestInput(NaruInputRequest request) {
             requests.add(request);
         }
@@ -56,9 +52,6 @@ public class NaruSessionInteractionTest {
             output.add(fragment);
         }
 
-        @Override
-        public void close() {
-        }
     }
 
     private static NaruSessionImpl newSession(NaruInteraction interaction, String name) {

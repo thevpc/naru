@@ -295,7 +295,7 @@ public class NaruTaskStreamingOutputTest {
         session.registry().registerModelProvider(new FakeProvider(protocol));
         NaruTask task = session.newTask(net.thevpc.naru.api.task.NaruTaskSpec.of()
                 .statements("noop"));
-        task.setModel(new NaruModelConfig("fake", "fake-model"));
+        task.model(new NaruModelConfig("fake", "fake-model"));
         return task;
     }
 

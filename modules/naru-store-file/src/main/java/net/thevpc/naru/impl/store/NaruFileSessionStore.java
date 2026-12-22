@@ -231,7 +231,9 @@ public class NaruFileSessionStore implements NaruSessionStore {
     /** Replays what a previous process left in a session's log, before anything reads it. */
     private void recoverJournal(NPath sessionDir) {
         java.nio.file.Path folder = NaruFileIo.path(sessionDir);
-        if (!journals.containsKey(folder) && java.nio.file.Files.isRegularFile(folder.resolve(NaruFileJournal.FILE_NAME))) {
+        if (!journals.containsKey(folder)
+                && (java.nio.file.Files.isRegularFile(folder.resolve(NaruFileJournal.FILE_NAME))
+                || java.nio.file.Files.isRegularFile(folder.resolve(NaruFileJournal.OLD_FILE_NAME)))) {
             journalOf(folder);
         }
     }
@@ -286,19 +288,14 @@ public class NaruFileSessionStore implements NaruSessionStore {
      * state the user did not mean to share.
      */
     public NPath sessionDir(String uuid) {
-        NPath p = privateRoot.resolve(uuid);
-        if (NaruFileIo.isDirectory(p) && NaruFileIo.isFile(p.resolve("session.tson"))) {
-            return p;
-        }
-        NPath q = publicRoot.resolve(uuid);
-        if (NaruFileIo.isDirectory(q) && NaruFileIo.isFile(q.resolve("session.tson"))) {
-            return q;
-        }
-        return null;
+        return scopeOf(uuid).map(scope -> rootOf(scope).resolve(uuid)).orNull();
     }
 
     private NPath requireDir(String uuid, NaruSessionScope scope) {
         NPath dir = rootOf(scope).resolve(uuid);
+        // a writer reads what it is about to change (the next id, the existing messages, the
+        // skeleton), so replay the log before it can read a state the crash left behind
+        recoverJournal(dir);
         if (!NaruFileIo.isDirectory(dir)) {
             throw new IllegalArgumentException("no session " + uuid + " in scope " + scope);
         }
@@ -349,10 +346,11 @@ public class NaruFileSessionStore implements NaruSessionStore {
             return null;
         }
         NPath meta = dir.resolve("session.tson");
-        if (!NaruFileIo.isFile(meta)) {
-            return null;
-        }
         try {
+            recoverJournal(dir);
+            if (!NaruFileIo.isFile(meta)) {
+                return null;
+            }
             NElement e = NaruContentAddressedStore.parse(NaruFileIo.readString(meta));
             NObjectElement o = e.asObject().get();
             int taskCount = 0;
@@ -408,10 +406,10 @@ public class NaruFileSessionStore implements NaruSessionStore {
 
     @Override
     public NOptional<NaruSessionScope> scopeOf(String uuid) {
-        if (NaruFileIo.isFile(privateRoot.resolve(uuid).resolve("session.tson"))) {
+        if (exists(uuid, NaruSessionScope.PRIVATE)) {
             return NOptional.of(NaruSessionScope.PRIVATE);
         }
-        if (NaruFileIo.isFile(publicRoot.resolve(uuid).resolve("session.tson"))) {
+        if (exists(uuid, NaruSessionScope.PUBLIC)) {
             return NOptional.of(NaruSessionScope.PUBLIC);
         }
         return NOptional.ofEmpty();
@@ -419,7 +417,9 @@ public class NaruFileSessionStore implements NaruSessionStore {
 
     @Override
     public boolean exists(String uuid, NaruSessionScope scope) {
-        return NaruFileIo.isFile(rootOf(scope).resolve(uuid).resolve("session.tson"));
+        NPath dir = rootOf(scope).resolve(uuid);
+        recoverJournal(dir);
+        return NaruFileIo.isFile(dir.resolve("session.tson"));
     }
 
     // ---------------------------------------------------------------- metadata
@@ -492,6 +492,7 @@ public class NaruFileSessionStore implements NaruSessionStore {
     public boolean createIfAbsent(NaruSessionData data, NaruSessionScope scope) {
         NPath dir = rootOf(scope).resolve(data.uuid());
         return withMetadataLock(dir, () -> {
+            recoverJournal(dir);
             if (NaruFileIo.isFile(dir.resolve("session.tson"))) return false;
             NaruFileIo.mkdirs(dir);
             writeSessionData(dir, data);
@@ -522,6 +523,7 @@ public class NaruFileSessionStore implements NaruSessionStore {
     public long compareAndSetData(NaruSessionData data, NaruSessionScope scope, long expectedVersion) {
         NPath dir = requireDir(data.uuid(), scope);
         return withMetadataLock(dir, () -> {
+            recoverJournal(dir);
             NaruSessionData current = NaruSessionData.of(read(dir.resolve("session.tson")));
             if (current.version() != expectedVersion) {
                 throw new NaruSessionConflictException(data.uuid(), expectedVersion, current.version());
@@ -591,10 +593,11 @@ public class NaruFileSessionStore implements NaruSessionStore {
                     continue;
                 }
                 NPath meta = dir.resolve("session.tson");
-                if (!NaruFileIo.isFile(meta)) {
-                    continue;
-                }
                 try {
+                    recoverJournal(dir);
+                    if (!NaruFileIo.isFile(meta)) {
+                        continue;
+                    }
                     out.add(NaruSessionSummary.of(NaruSessionData.of(read(meta)), scope));
                 } catch (Exception e) {
                     net.thevpc.nuts.io.NErr.println(net.thevpc.nuts.text.NMsg.ofC(
@@ -617,6 +620,7 @@ public class NaruFileSessionStore implements NaruSessionStore {
                                            long expectedVersion, String projectIdOrNull) {
         NPath dir = requireDir(uuid, scope);
         return withMetadataLock(dir, () -> {
+            recoverJournal(dir);
             NElement element;
             try {
                 element = NaruContentAddressedStore.parse(NaruFileIo.readString(dir.resolve("session.tson")));
@@ -1112,6 +1116,7 @@ public class NaruFileSessionStore implements NaruSessionStore {
     @Override
     public NaruHistorySave saveHistory(String uuid, NaruSessionScope scope, long taskId,
                                         List<NaruMessage> messages) {
+        recoverJournal(rootOf(scope).resolve(uuid));
         NPath dir = taskDir(rootOf(scope).resolve(uuid), taskId);
         NaruFileIo.mkdirs(dir);
         Set<String> before = referencedHistoryIds(dir);

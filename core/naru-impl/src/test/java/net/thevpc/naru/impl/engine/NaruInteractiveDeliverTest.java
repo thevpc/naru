@@ -3,7 +3,6 @@ package net.thevpc.naru.impl.engine;
 import net.thevpc.naru.api.model.NaruModelContext;
 import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
-import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.model.NaruCachingMode;
@@ -23,7 +22,6 @@ import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.io.NPath;
-import net.thevpc.nuts.text.NMsg;
 import net.thevpc.nuts.util.NOptional;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -65,26 +63,11 @@ public class NaruInteractiveDeliverTest {
         }
 
         @Override
-        public void open(NaruSession session) {
-        }
-
-        @Override
         public void requestInput(NaruInputRequest request) {
             requests.add(request);
             prompts.incrementAndGet();
         }
 
-        @Override
-        public void write(NaruLogMode mode, NMsg message) {
-        }
-
-        @Override
-        public void writeStream(NaruLogMode mode, NMsg fragment, boolean end) {
-        }
-
-        @Override
-        public void close() {
-        }
     }
 
     private static class CountingProtocol implements NaruModelProtocol {
@@ -328,7 +311,7 @@ public class NaruInteractiveDeliverTest {
         // the spec's model is not re-applied to a resumed task (the store owns it), and this
         // minimal harness does not persist the resolved config, so the fake model is re-set here;
         // the desktop store keeps its own model across a restore.
-        restored.setModel(new NaruModelConfig("fake", "fake-model"));
+        restored.model(new NaruModelConfig("fake", "fake-model"));
         second.foregroundTaskId(restored.id());
         second.start();
         // A restored park never re-emits its input request — the desktop discovers it by polling

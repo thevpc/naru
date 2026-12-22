@@ -54,6 +54,13 @@ public class NaruAnthropicResponseParser implements NElementDeserializer<NaruRes
                 response.setPromptTokens(promptTokens);
                 response.setEvalTokens(outputTokens);
                 response.setTotalTokens(promptTokens + outputTokens);
+                NObjectElement outputDetails = usageObj.getObject("output_tokens_details").orNull();
+                if (outputDetails != null) {
+                    int thinking = outputDetails.getIntValue("thinking_tokens").orElse(-1);
+                    if (thinking >= 0) {
+                        response.setThinkingTokens(thinking);
+                    }
+                }
                 if (cacheReported) {
                     response.setCacheWriteTokens(cacheWrite);
                     response.setCacheReadTokens(cacheReadTokens);

@@ -35,6 +35,14 @@ public class NaruResponse {
     private int cacheReadTokens = -1;
     /** Token log-probabilities when the request asked for them; never fabricated when absent. */
     private java.util.List<Double> logprobs = new java.util.ArrayList<>();
+    /**
+     * Reasoning tokens reported by the provider ({@code reasoning_tokens},
+     * {@code thoughtsTokenCount}, {@code thinking_tokens}), or -1 when it reports
+     * none. This is a breakdown of {@code evalTokens} where the provider folds it
+     * in; the hook exists so metering can split THINKING from OUTPUT without
+     * changing the streaming parser.
+     */
+    private int thinkingTokens = -1;
 
     public java.util.List<Double> getLogprobs() {
         return logprobs;
@@ -110,6 +118,15 @@ public class NaruResponse {
 
     public NaruResponse setCacheReadTokens(int cacheReadTokens) {
         this.cacheReadTokens = cacheReadTokens;
+        return this;
+    }
+
+    public int getThinkingTokens() {
+        return thinkingTokens;
+    }
+
+    public NaruResponse setThinkingTokens(int thinkingTokens) {
+        this.thinkingTokens = thinkingTokens;
         return this;
     }
 
