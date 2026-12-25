@@ -1,10 +1,11 @@
 # naru-desktop todos
-T1 (header chrome), T2 (rail tab glyphs + tooltips) and T3 (plan select + edit) are done — see
-`../done/todo-ui-t1-header.md`, `../done/todo-ui-t2-rail-tabs.md`, `../done/todo-ui-t3-plans.md`.
+T1 (header chrome), T2 (rail tab glyphs + tooltips), T3 (plan select + edit), T4 (task panel in
+the session rail) and T10 (composer hint while focused) are done — see
+`../done/todo-ui-t1-header.md`, `../done/todo-ui-t2-rail-tabs.md`,
+`../done/todo-ui-t3-plans.md`, `../done/todo-ui-t4-task-panel.md` and
+`../done/todo-ui-t10-input-placeholder.md`.
 please for each of the following, take one, define a plan (replace kthe content with more details), tehn implement, test and finally move this todo item to done folder
 
-## T4 tasks
-we need to restore a panel that shows current session's tasks and marks current taskk (hence current conversation) and allows swapping to other tasks
 
 ## T5 ui
 when selecting one session all the window is redrawn? why ? i expected only models change, so why the menus are redrawn etc....
@@ -28,8 +29,3 @@ ends up showing in the conversation by default, its 'finer' so it should not unl
 `````
 is displayed verbatim, must support markdown in the conversation transcript, this must include the case of "streaming" aka all the text is not provided as one 
 and should be implemented in the most efficient manner
-
-
-## T10 input text disappears
-sometimes when opening a session, the input text does not show up, the only way to make it appear is to select (or unselect) a tag. sresiwing the window does not help
-

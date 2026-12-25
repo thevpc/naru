@@ -77,19 +77,6 @@ public final class ComposerArea extends RSyntaxTextArea {
                 refreshCompletion();
             }
         });
-        // the hint is painted only while the field is empty and unowned by the keyboard, so both of
-        // those edges have to redraw it: Swing repaints for the edits but not for losing focus
-        addFocusListener(new java.awt.event.FocusAdapter() {
-            @Override
-            public void focusGained(java.awt.event.FocusEvent e) {
-                repaint();
-            }
-
-            @Override
-            public void focusLost(java.awt.event.FocusEvent e) {
-                repaint();
-            }
-        });
         // Only a caret that actually MOVED re-asks. Swing also fires this listener when focus arrives
         // or leaves, and a list that vanishes because the window noticed a focus event is a list the
         // user cannot click: the row they aimed at is gone before the press lands.
@@ -367,11 +354,19 @@ public final class ComposerArea extends RSyntaxTextArea {
      */
     private static final String PLACEHOLDER = "Ask anything — / for commands";
 
+    /**
+     * The hint is shown whenever the field has no text, including while the composer owns the
+     * keyboard. Hiding it on focus left an empty field looking dead on session open until a click
+     * elsewhere (a tag chip, for example) repainted it.
+     */
+    boolean showsPlaceholder() {
+        return getText().isEmpty();
+    }
+
     @Override
     protected void paintComponent(java.awt.Graphics g) {
         super.paintComponent(g);
-        if (!getText().isEmpty() || isFocusOwner()) {
-            // while the field has the keyboard the caret is the only hint it needs
+        if (!showsPlaceholder()) {
             return;
         }
         java.awt.Font f = UiFonts.monoFont(UiFonts.BODY, java.awt.Font.PLAIN);

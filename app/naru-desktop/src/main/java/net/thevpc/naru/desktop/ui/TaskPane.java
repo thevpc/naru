@@ -75,7 +75,14 @@ public final class TaskPane extends JPanel implements NaruSessionModel.Listener 
         list.setCellRenderer((l, v, ix, sel, f) -> {
             JLabel label = new JLabel(TaskText.rowLabel(v));
             label.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
-            label.setForeground(color(v, l));
+            if (sel) {
+                // The selected row is the conversation currently on screen: make it unmistakable,
+                // not just a background tint behind a status-coloured label.
+                label.setFont(label.getFont().deriveFont(Font.BOLD));
+                label.setForeground(l.getSelectionForeground());
+            } else {
+                label.setForeground(color(v, l));
+            }
             label.setOpaque(true);
             label.setBackground(sel ? l.getSelectionBackground() : l.getBackground());
             return label;
@@ -351,6 +358,12 @@ public final class TaskPane extends JPanel implements NaruSessionModel.Listener 
     /** How many rows the monitor is showing. */
     public int taskCount() {
         return rows.size();
+    }
+
+    /** The task whose conversation is currently displayed, or -1 when nothing is selected. */
+    public long selectedTaskId() {
+        NaruSessionModel.TaskRow r = selectedRow();
+        return r == null ? -1 : r.id();
     }
 
     /**

@@ -288,6 +288,8 @@ class TaskMonitorTest {
 
         // selecting by id is the path another pane takes, and the tree has to open for it
         onEdt(() -> assertTrue(pane.selectTask(firstChild.id()), "a live id is selectable"));
+        assertEquals(firstChild.id(), onEdtReturn(pane::selectedTaskId),
+                "the selected task is the current conversation the panel marks");
         // the frames are fetched off the EDT, so the detail lands a turn after the selection
         awaitTrue(() -> detailTextNow().contains("probe-child-1"),
                 "the detail pane filled in for the task that was selected");
@@ -431,6 +433,9 @@ class TaskMonitorTest {
                 insp.setSelectedTaskId(id);
                 wb.setSelectedTaskId(id);
             });
+            // the restored rail panel owns tasks; the inspector keeps only the technical views
+            assertEquals(-1, insp.tabStrip().indexOfTab("Tasks"),
+                    "Tasks must not be duplicated inside Inspect");
             closing.selectTask(parent.id());
             // no try/catch: an engine call that survives the close throws out of this EDT step and
             // fails the test, which is exactly what the gate run saw

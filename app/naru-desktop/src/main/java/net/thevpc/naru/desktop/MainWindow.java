@@ -1728,7 +1728,7 @@ public final class MainWindow extends JFrame {
         // The rail rides along even when no session is open: a group row is the door to the
         // first session, and a welcome page without it leaves that door unreachable on exactly
         // the workspace where the user needs it.
-        JSplitPane railAndWelcome = SplitPanes.horizontal(sessionRail(), p);
+        JSplitPane railAndWelcome = SplitPanes.horizontal(sessionRail(null), p);
         railAndWelcome.setResizeWeight(0.24);
         center.add(railAndWelcome, BorderLayout.CENTER);
         center.revalidate();
@@ -2056,7 +2056,7 @@ public final class MainWindow extends JFrame {
         conversationTabs = conversationViews;
         conversationViews.addTab("Conversation", transcript);
         conversationViews.addTab("Logs", sessionLogPane);
-        JTabbedPane taskTools = sideTabs(tasks, session);
+        JTabbedPane taskTools = sideTabs(session);
         // the inspector tables and the plan board need more room than a session row: without a
         // width of its own the column was squeezed until its placeholder text was cut off
         taskTools.setPreferredSize(new java.awt.Dimension(railWidth() * 3 / 2, 100));
@@ -2075,7 +2075,7 @@ public final class MainWindow extends JFrame {
             if (pending != null) tasks.selectTask(pending.task().id());
         };
         session.addListener(selectionSync);
-        JSplitPane sessionAndConversation = SplitPanes.horizontal(sessionRail(), conversationViews);
+        JSplitPane sessionAndConversation = SplitPanes.horizontal(sessionRail(tasks), conversationViews);
         sessionAndConversation.setResizeWeight(0.33);
         JSplitPane whole = SplitPanes.horizontal(sessionAndConversation, taskTools);
         whole.setResizeWeight(0.78);
@@ -2180,7 +2180,7 @@ public final class MainWindow extends JFrame {
         } else addWelcome();
     }
 
-    private JPanel sessionRail() {
+    private JPanel sessionRail(TaskPane tasks) {
         JPanel rail = new JPanel(new BorderLayout());
         sessionRailPanel = rail;
         rail.setPreferredSize(new java.awt.Dimension(railWidth(), 100));
@@ -2376,7 +2376,16 @@ public final class MainWindow extends JFrame {
         sessionFilter.setOpaque(true);
         JPanel top=new JPanel(new BorderLayout(0,5)); JPanel heading=new JPanel(new BorderLayout(0,5)); heading.add(sessionHeader,BorderLayout.NORTH); heading.add(sessionFilter,BorderLayout.SOUTH);
         top.add(heading,BorderLayout.NORTH); JScrollPane sessionScroll=new JScrollPane(sessionList,JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,JScrollPane.HORIZONTAL_SCROLLBAR_NEVER); sessionScroll.setBorder(BorderFactory.createEmptyBorder()); top.add(sessionScroll,BorderLayout.CENTER);
-        rail.add(top, BorderLayout.CENTER);
+        if (tasks == null) {
+            rail.add(top, BorderLayout.CENTER);
+        } else {
+            // The current session's tasks stay beside its sessions: the panel is the at-a-glance
+            // list of live tasks, and the selected row is the conversation being shown.
+            JSplitPane left = SplitPanes.vertical(top, tasks);
+            left.setResizeWeight(0.25);
+            left.setDividerLocation(0.45);
+            rail.add(left, BorderLayout.CENTER);
+        }
         return rail;
     }
 
@@ -2451,7 +2460,7 @@ public final class MainWindow extends JFrame {
         content.add(details, BorderLayout.CENTER);
         content.add(actions, BorderLayout.SOUTH);
         preview.add(content, BorderLayout.NORTH);
-        JSplitPane split = SplitPanes.horizontal(sessionRail(), preview);
+        JSplitPane split = SplitPanes.horizontal(sessionRail(null), preview);
         split.setResizeWeight(0.24);
         center.removeAll(); center.setLayout(new BorderLayout()); center.add(split, BorderLayout.CENTER);
         showActiveSession(entry.toString(), entry);
@@ -2577,7 +2586,7 @@ public final class MainWindow extends JFrame {
     /** The inspector's own strip: Tools, Requests, Context, Budget and Skills are its children. */
     private JTabbedPane inspectorTabs;
 
-    private JTabbedPane sideTabs(TaskPane tasks, NaruSessionModel session) {
+    private JTabbedPane sideTabs(NaruSessionModel session) {
         JTabbedPane tabs = new JTabbedPane();tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
         // The plan board leads the rail when the plan extension is installed: it says what the run
         // is for, where the tabs after it answer questions about a run that already happened. It is
@@ -2599,7 +2608,7 @@ public final class MainWindow extends JFrame {
         tabs.addTab("Permissions", taskPermissions);
         // the tools table lives inside Inspect now: it is an inspection surface, and beside the
         // requests table its columns and its detail zone read as one instrument instead of two
-        inspector = new InspectorPane(session, tasks);
+        inspector = new InspectorPane(session);
         inspector.setJumpToPermissions(this::openPermissions);
         inspectorTabs = inspector.tabStrip();
         tabs.addTab("Inspect", inspector);

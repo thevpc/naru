@@ -27,15 +27,10 @@ public final class InspectorPane extends JPanel implements NaruSessionModel.List
     private long detailGeneration;
 
     public InspectorPane(NaruSessionModel model) {
-        this(model, null);
-    }
-
-    public InspectorPane(NaruSessionModel model, TaskPane tasks) {
         super(new BorderLayout());
         this.model = model;
-        // Put task monitoring beside the other technical views instead of below the session list.
-        // Keep the live task and tool views first, ahead of the less frequently opened summaries.
-        if (tasks != null) tabs.addTab("Tasks", tasks);
+        // Tasks lives in the session rail's own panel; one TaskPane has one home. The inspector
+        // keeps the technical views: tools and model requests first, then the summaries.
         tools = new ToolsPane(model.tools());
         tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
         tabs.addTab("Tools", tools);
