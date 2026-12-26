@@ -3,6 +3,7 @@ package net.thevpc.naru.desktop.ui;
 import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.io.NPath;
@@ -60,7 +61,7 @@ class InputPaneLayoutTest {
             frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
             model = new NaruSessionModel(() -> null,
                     NPath.ofTempFolder("naru-desktop-input-layout-" + System.nanoTime()),
-                    new InteractionHost());
+                    TestHosts.newHost());
             input = new InputPane(model, () -> { });
             JPanel transcript = new JPanel();
             JSplitPane split = SplitPanes.vertical(transcript, input);

@@ -9,6 +9,7 @@ import net.thevpc.naru.api.access.NaruResource;
 import net.thevpc.naru.api.access.NaruResourceType;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.naru.desktop.util.EDT;
 import net.thevpc.nuts.Nuts;
@@ -57,7 +58,7 @@ class ApprovalsPaneTest {
     private static NaruSessionModel unbootedSession() {
         return new NaruSessionModel(() -> {
             throw new IllegalStateException("this test never starts a workspace");
-        }, NPath.of(System.getProperty("java.io.tmpdir")), new InteractionHost());
+        }, NPath.of(System.getProperty("java.io.tmpdir")), TestHosts.newHost());
     }
 
     private static NaruApprovalTicket ticket(String id) {

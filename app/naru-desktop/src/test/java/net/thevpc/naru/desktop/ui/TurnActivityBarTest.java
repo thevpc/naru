@@ -4,6 +4,7 @@ import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.desktop.diff.GitChangeSummary;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.naru.desktop.model.TurnActivity;
 import net.thevpc.nuts.Nuts;
@@ -60,7 +61,7 @@ class TurnActivityBarTest {
     @Test
     void waitingForInputKeepsTheVerbAndSpinnerStillEvenIfTheTaskLooksBusy() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            InteractionHost host = new InteractionHost();
+            InteractionHost host = TestHosts.newHost();
             NPath dir = NPath.ofTempFolder("naru-activity-bar-" + System.nanoTime());
             NaruSessionModel session = new NaruSessionModel(() -> null, dir, host);
             try {

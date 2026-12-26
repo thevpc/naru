@@ -6,6 +6,7 @@ import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.agent.NaruWorkspaceBuilder;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.io.NIO;
 import net.thevpc.nuts.io.NPath;
@@ -69,7 +70,7 @@ class RichTermInvariantTest {
         NPath dir = NPath.ofTempFolder("naru-desktop-richterm");
         NaruSessionModel[] model = new NaruSessionModel[1];
         SwingUtilities.invokeAndWait(() -> {
-            InteractionHost host = new InteractionHost();
+            InteractionHost host = TestHosts.newHost();
             host.startFlushTimer();
             // the same factory the window builds, on the same worker-thread boot path
             model[0] = new NaruSessionModel(

@@ -8,6 +8,7 @@ import net.thevpc.naru.api.model.NaruMessage;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.naru.desktop.util.EDT;
 import net.thevpc.nuts.Nuts;
@@ -82,7 +83,7 @@ class VersionPaneTest {
         workspace.projectDirectory(dir);
         return workspace.newSession()
                 .sessionDir(dir)
-                .interaction(new InteractionHost())
+                .interaction(TestHosts.newHost())
                 .configureDefaults(false)
                 .build();
     }
@@ -116,7 +117,7 @@ class VersionPaneTest {
         onEdt(() -> {
             sessionModelRef[0] = new NaruSessionModel(() -> {
                 throw new IllegalStateException("the test attaches the version model directly");
-            }, dir, new InteractionHost());
+            }, dir, TestHosts.newHost());
             sessionModelRef[0].versions().attach(session);
             VersionPane pane = new VersionPane(sessionModelRef[0]);
             paneRef[0] = pane;

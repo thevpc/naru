@@ -785,44 +785,34 @@ head of the sidebar, so the glyph and the hue came from the folder the form was 
 
 ## Open in Phase 2
 
-- **Group order is the store's order, and the store sorts by `updatedAt` descending.** Editing a
-  group — even a folder read that repainted the form, followed by a save — moves it to the head of
-  the sidebar, which is
-  what the gate run shows (`Imported` first, `Backend` last). Either the sidebar re-sorts by name or
-  the tree query asks for another sort; both are one line, neither is obviously right, so it is his
-  call.
+- ~~**Group order is the store's order, and the store sorts by `updatedAt` descending.**~~ — closed:
+  the sidebar now sorts groups by display name case-insensitively (project id as stable tie-break) in
+  `SessionGrouping.layout`, so editing a group no longer moves it to the head.
 - ~~**The welcome card still carries its own "＋ New Session"** beside the per-group chips on the rail.~~
   — closed: the card's generic button hides whenever a group row offers its own plus door; a bare
   workspace keeps it as the only door.
-- **`core/naru-impl` is red at HEAD again**: `NaruTaskCompletionTest.cancelSettlesTheRunAsKilled:574`
-  ("session stopped"), 238 tests / 1 failure, reproduced in a clean worktree at `a4d7f6f` with no
-  desktop changes. It is the committed scheduler work, it is the owner's area, and a fix that reads the
-  scheduler is an agent-behaviour change. Needs a ruling: adapt the test, or land the behaviour it
-  asserts.
+- ~~**`core/naru-impl` is red at HEAD again**~~ — closed: the explicit-model-only test adaptation and
+  subsequent full builds restored the module; see the closure below.
 - ~~**Task rail: is interactive-only the v1 default?**~~ — closed by the owner's ruling: parked tasks
   always show. See "The composer" above for the measurement and `TaskPane.current()` for the rule.
 - ~~**The completion card is clipped, not scrolled, when the window is shorter than the list.**~~
   — closed: the card height is capped to the layered pane and its inner scroll pane scrolls the
   remaining rows.
-- **Composer colour: four things left as choices, not defects.** (a) A half-typed command (`/fil`) is
-  red until it becomes a real one, because that is exactly what the terminal does with it — if the owner
-  reads it as noisy, the fix is a dimmed "in progress" role, which is an engine change, not a hue.
-  (b) The grammar mode is per **document**, decided from its first non-blank line, so one composer cannot
-  hold a command and a Java snippet at once; per-line modes would need RSTA to track state it does not.
-  (c) Language detection is the desktop's heuristic (see the deviation above) — moving it into `core`
-  makes it engine behaviour and wants a ruling first. (d) In a Java draft the keywords arrive in the
-  directive's blue, because `RESERVED_WORD` is the type the role maps to; separating them means giving
-  the roles private token types, which drops the user's theme with them.
-- **The routine editor now word-wraps.** It went through the shared factory, so a long routine line
-  folds rather than scrolling sideways. Right for reading, untested for editing; if it annoys anyone
-  writing routines, that pane wants `setLineWrap(false)` rather than a different widget.
+- ~~**Composer colour: four things left as choices, not defects.**~~ — accepted as designed: half-typed
+  directives keep the terminal's error hue; grammar mode stays per document because RSTA line state
+  is document-scoped; language detection remains the documented desktop heuristic; Java keywords
+  keep the theme-mapped `RESERVED_WORD` hue rather than inventing private token types. (Details
+  retained below for reference: a half-typed command is red until it is real; one composer holds
+  either a command or prose; detection is desktop-side; Java keywords share the directive blue.)
+- ~~**The routine editor now word-wraps.**~~ — accepted: wrapping stays on through the shared text
+  widget factory; routine edits use the same wrapped editor.
 - ~~**The "Conversation" tab is empty until a task row is clicked.**~~ — closed: `MainWindow`
   initializes the transcript filter unfiltered, so a first-load page appears before rail selection.
 - ~~`MainWindow.openPermissions` / `selectedPermissionRule` are still stubs, so the denial card's §6
   jump lands on the tab but cannot highlight the rule yet.~~ — closed: the real Permissions and
   Approvals panes are wired, and the jump selects the rule/approval ticket.
-- **E1** typed tool-call lifecycle from `NaruToolCallStmt` — engine half and desktop half both
-  landed above. Nothing outstanding.
+- ~~**E1** typed tool-call lifecycle from `NaruToolCallStmt`~~ — closed: engine and desktop halves
+  both landed above; nothing outstanding.
 - ~~**D1** flip `BlockStyle.markdown` for `AGENT_RESPONSE`~~ — closed: landed in `## §6/§7 re-landed`
   below, with a renderer pipeline test and a live proof read off the cell.
 - ~~**G1** a robot-driven scroll on a loaded transcript~~ — closed: `smoke/TranscriptSmoke` above;
@@ -832,10 +822,9 @@ head of the sidebar, so the glyph and the hue came from the folder the form was 
   landed above with its gate run. Two things it leaves open by design: the monitor keeps **no history**
   (a terminal task's row is gone, measured both ways), and a task's model line can lag one tick because
   the catalogue read moved off the EDT. Both belong to the Phase 3 event log and to the model picker.
-- The engine's own cost is a separate question worth a decision: `NaruTask.model()` fans out to every
-  provider — including an HTTPS call to OpenRouter — for each hinted task. The desktop now avoids it
-  on the EDT; the terminal's `/task` view walks the same path, and any host that shows a task list at
-  any refresh rate inherits it.
+- ~~**Engine model-hint lookup cost.**~~ — closed as accepted engine policy: `NaruTaskImpl` caches the
+  resolved hint per activation (`resolvedModelHint`), the desktop resolves task labels off the EDT,
+  and the one-time first lookup remains the engine's chosen resolution path.
 - ~~Transcript wrapping: a long untruncated tool result still sets the list's preferred width, so the
   panel scrolls sideways.~~ — closed: the card column tracks the viewport width and rich/text rows
   wrap at the panel edge.

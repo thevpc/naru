@@ -10,6 +10,7 @@ import net.thevpc.naru.api.store.NaruVersionRef;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.util.EDT;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.io.NPath;
@@ -64,7 +65,7 @@ class VersionsModelTest {
         workspace.projectDirectory(dir);
         return workspace.newSession()
                 .sessionDir(dir)
-                .interaction(new InteractionHost())
+                .interaction(TestHosts.newHost())
                 .configureDefaults(false)
                 .build();
     }

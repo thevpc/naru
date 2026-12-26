@@ -6,7 +6,9 @@ import net.thevpc.naru.api.scheduler.NaruTaskStatus;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.host.TurnApiHost;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel.TaskAction;
 import net.thevpc.naru.desktop.model.NaruSessionModel.TaskRow;
 import net.thevpc.nuts.Nuts;
@@ -80,8 +82,10 @@ class TaskMonitorTest {
     void bootASessionAndSpawnTwoChildren() throws Exception {
         NPath dir = NPath.ofTempFolder("naru-desktop-task-monitor");
         onEdt(() -> {
-            host = new InteractionHost();
+            host = TestHosts.newHost();
             host.startFlushTimer();
+            assertEquals(TestHosts.turnMode(), host instanceof TurnApiHost,
+                    "the selected host mode must actually choose the host under test");
             model = new NaruSessionModel(
                     () -> NaruWorkspaceBuilder.of().projectDirectory(dir).build(), dir, host);
             model.start();

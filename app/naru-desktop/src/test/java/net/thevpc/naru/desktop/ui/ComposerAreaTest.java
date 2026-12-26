@@ -5,6 +5,7 @@ import net.thevpc.naru.api.registry.NaruLineCompletion.Candidate;
 import net.thevpc.naru.api.registry.NaruLineCompletion.Kind;
 import net.thevpc.naru.api.registry.NaruLineCompletion.Result;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.io.NPath;
@@ -628,7 +629,7 @@ class ComposerAreaTest {
         NPath dir = NPath.ofTempFolder("naru-desktop-composer");
         dir.mkdirs();
         dir.resolve("notes.txt").writeString("hello\n");
-        InteractionHost host = new InteractionHost();
+        InteractionHost host = TestHosts.newHost();
         host.startFlushTimer();
         NaruSessionModel model = new NaruSessionModel(
                 () -> NaruWorkspaceBuilder.of().projectDirectory(dir).build(), dir, host);

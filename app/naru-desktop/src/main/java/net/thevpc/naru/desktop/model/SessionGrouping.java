@@ -1,6 +1,7 @@
 package net.thevpc.naru.desktop.model;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,13 +14,14 @@ import java.util.Map;
  * an id from its author's machine).
  *
  * <p>Pure data, no Swing: the window feeds it its catalog entries and paints the result.
- * Order rules, in one place on purpose: projects appear in the order the service page
- * gave them (the tree's sort), sessions keep their incoming display order inside every
- * group, the default bucket follows the last known project, and the unknown bucket
- * comes last. A group with no visible rows renders no header — except the default bucket,
- * which also renders bare when the tree holds no project at all. That is what keeps the
- * sidebar a tree rather than a flat list: a fresh workspace still has a group row to
- * right-click, rename into a project, or drop a session onto.
+ * Order rules, in one place on purpose: projects are sorted by display name (case-insensitive,
+ * with the project id as a stable tie-breaker) so editing a group does not reorder the sidebar
+ * under the store's updated-at order; sessions keep their incoming display order inside every
+ * group; the default bucket follows the last known project; and the unknown bucket comes last.
+ * A group with no visible rows renders no header — except the default bucket, which also
+ * renders bare when the tree holds no project at all. That is what keeps the sidebar a tree
+ * rather than a flat list: a fresh workspace still has a group row to right-click, rename into
+ * a project, or drop a session onto.
  */
 public final class SessionGrouping {
 
@@ -80,7 +82,11 @@ public final class SessionGrouping {
         List<T> standalone = new ArrayList<>();
         List<T> unknown = new ArrayList<>();
         Map<String, Project> rows = new LinkedHashMap<>();
-        for (Project p : projects) {
+        List<Project> ordered = new ArrayList<>(projects);
+        ordered.sort(Comparator
+                .comparing((Project p) -> p.name() == null ? "" : p.name(), String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(p -> p.id() == null ? "" : p.id()));
+        for (Project p : ordered) {
             rows.put(p.id(), p);
             byProject.put(p.id(), new ArrayList<>());
         }

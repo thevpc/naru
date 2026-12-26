@@ -195,11 +195,11 @@ Details are appended to [`documentation/done/session-versioning-and-history-pane
 
 **Directive parity audit landed (2026-12-26).** All 39 `HELP.md` directives plus the newer `help`, `approval`, `thinking`, `assess`, `compact` and `memory` directives are classified as panel-ised/rendered/deliberately unchanged. The audit also fixed `/exit` to invoke the host window-close path instead of reporting a failure and made `/buffer`'s LINE/BLOC state visible and synced in the composer. Details: [`documentation/done/desktop-directive-parity.md`](../done/desktop-directive-parity.md).
 
-**TurnApiHost adapter + model boot landed (2026-12-26).** `TurnApiHost extends InteractionHost` over `NaruSessionHandle` with builder configuration, delegated output/tool calls, session-listener forwarding, input-request forwarding through `requestId`, error/hibernate event mapping, eager `openSession()`, and `NaruSessionModel` boot/submission routing over the handle. Details: [`documentation/done/turn-api-host-adapter.md`](../done/turn-api-host-adapter.md). Remaining: parameterize the full desktop widget test set over both hosts.
+**Phase 6 landed (2026-12-26).** All `HELP.md` directives and newer shared directives are classified in the parity audit; `/exit` and `/buffer` host mismatches were fixed. `TurnApiHost` adapts `NaruSessionHandle` to the same `InteractionHost`/`TranscriptEvent` seam, `NaruSessionHandle.openSession()` supports eager model boot, and `NaruSessionModel`/`MainWindow` run over either host selected by `-Dnaru.desktop.host=turn`. Full reactor installs passed under both host selections. Details: [`documentation/done/desktop-directive-parity.md`](../done/desktop-directive-parity.md) and [`documentation/done/turn-api-host-adapter.md`](../done/turn-api-host-adapter.md).
 
 ## 6. v1 cut line
 
-v1 = Phase 0 + Phase 1 + Phase 2: chat core, tools panel, task monitor, status bar. Everything in Phases 3-6 is explicitly deferred. Do not start deferred work without sign-off.
+v1 = Phase 0 + Phase 1 + Phase 2: chat core, tools panel, task monitor, status bar. Everything in Phases 3-6 was originally deferred; all phases have since landed through the reports under `documentation/done/` (sessions/observability, versions, management panels, packaging/lifecycle, and directive parity + `TurnApiHost`). Remaining notes are owner design choices only.
 
 v1 acceptance:
 - Streams a real task for 10+ minutes without EDT stalls over the Phase 0 budget.

@@ -82,5 +82,5 @@ tree also registers six directives added after that file was generated (`help`, 
 | `DISPLAY=:3 mvn -o -B -ntp -pl app/naru-desktop -am -Dtest=DirectiveHostParityTest -Dsurefire.failIfNoSpecifiedTests=false test` | **1 test, green** (real booted model: `/buffer on/off` updates model mode; `/exit` invokes host exit handler once with no failure) |
 | `DISPLAY=:3 mvn -o -B -ntp install` | **BUILD SUCCESS** (full reactor; run after the directive parity changes) |
 
-The remaining Phase 6 item is `TurnApiHost` (the alternate `NaruSessionHandle`-backed host and a
-shared widget-suite run against both hosts).
+The alternate `TurnApiHost` host and the shared widget-suite run over both hosts are complete in
+[`turn-api-host-adapter.md`](turn-api-host-adapter.md).

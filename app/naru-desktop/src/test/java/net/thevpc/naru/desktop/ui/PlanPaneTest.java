@@ -7,6 +7,7 @@ import net.thevpc.naru.api.plan.NaruPlanService;
 import net.thevpc.naru.api.plan.NaruPlanSnapshot;
 import net.thevpc.naru.api.plan.NaruPlanState;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.io.NPath;
@@ -84,7 +85,7 @@ class PlanPaneTest {
         writes = new ArrayList<>();
         source = new RecordingPlanService();
         onEdt(() -> {
-            host = new InteractionHost();
+            host = TestHosts.newHost();
             model = new NaruSessionModel(() -> null, dir, host);
             // Runnable::run keeps the test deterministic: a click reaches the service before the
             // assertion, while production writes use a background worker

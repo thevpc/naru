@@ -6,6 +6,7 @@ import net.thevpc.naru.api.access.NaruActorKind;
 import net.thevpc.naru.api.access.NaruPermissionRule;
 import net.thevpc.naru.api.access.NaruResourceType;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.naru.desktop.model.PermissionsModel;
 import net.thevpc.naru.desktop.util.EDT;
@@ -70,7 +71,7 @@ class PermissionsPaneTest {
     private static NaruSessionModel unbootedSession() {
         return new NaruSessionModel(() -> {
             throw new IllegalStateException("this test never starts a workspace");
-        }, NPath.of(System.getProperty("java.io.tmpdir")), new InteractionHost());
+        }, NPath.of(System.getProperty("java.io.tmpdir")), TestHosts.newHost());
     }
 
     @Test

@@ -52,18 +52,28 @@ public class SessionGroupingTest {
     }
 
     @Test
-    public void emptyProjectsRemainVisibleAsBareHeaders() {
+    public void projectsAreSortedByNameAndEmptyProjectsRemainVisibleAsBareHeaders() {
         List<SessionGrouping.Line<String>> lines = SessionGrouping.layout(
                 List.of(project("p1", "Empty"), project("p2", "Busy")),
                 List.of("s1"), Map.of("s1", "p2")::get);
-        // one bare header row for the empty project, one header-carrying item for the busy one
+        // alphabetical display order: Busy (with its session), then the bare Empty header
         Assertions.assertEquals(2, lines.size());
-        Assertions.assertEquals("Empty", lines.get(0).header().title());
-        Assertions.assertNull(lines.get(0).item(), "an empty project renders its header alone");
-        Assertions.assertEquals(0, lines.get(0).header().count());
-        Assertions.assertEquals("Busy", lines.get(1).header().title());
-        Assertions.assertEquals("s1", lines.get(1).item());
-        Assertions.assertEquals(1, lines.get(1).header().count());
+        Assertions.assertEquals("Busy", lines.get(0).header().title());
+        Assertions.assertEquals("s1", lines.get(0).item());
+        Assertions.assertEquals(1, lines.get(0).header().count());
+        Assertions.assertEquals("Empty", lines.get(1).header().title());
+        Assertions.assertNull(lines.get(1).item(), "an empty project renders its header alone");
+        Assertions.assertEquals(0, lines.get(1).header().count());
+    }
+
+    @Test
+    public void groupOrderIsCaseInsensitiveNameWithIdTieBreak() {
+        List<SessionGrouping.Line<String>> lines = SessionGrouping.layout(
+                List.of(project("z", "zeta"), project("b", "Beta"), project("a", "alpha")),
+                List.of(), s -> null);
+        Assertions.assertEquals(List.of("alpha", "Beta", "zeta"),
+                lines.stream().limit(3).map(l -> l.header().title()).toList());
+        Assertions.assertEquals(3, lines.size());
     }
 
     @Test

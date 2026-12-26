@@ -2,6 +2,7 @@ package net.thevpc.naru.desktop.ui;
 
 import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.support.TestHosts;
 import net.thevpc.naru.desktop.host.TranscriptEvent;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.naru.desktop.util.EDT;
@@ -73,7 +74,7 @@ class TranscriptPaneScrollTest {
 
     private void buildPane() throws Exception {
         onEdt(() -> {
-            host = new InteractionHost();
+            host = TestHosts.newHost();
             model = new NaruSessionModel(() -> null,
                     NPath.ofTempFolder("naru-desktop-transcript-scroll-" + System.nanoTime()), host);
             pane = new TranscriptPane(model);

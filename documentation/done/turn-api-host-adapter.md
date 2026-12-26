@@ -58,6 +58,24 @@ directive whose output reaches the transcript through the shared host seam.
 | `mvn -o -B -ntp -pl core/naru-api,core/naru-impl -Dtest=NaruSessionHandleTurnTest -Dsurefire.failIfNoSpecifiedTests=false test` | **10 tests, green** |
 | `DISPLAY=:3 mvn -o -B -ntp install` | **BUILD SUCCESS** (full reactor; run after the TurnApiHost/model integration changes) |
 
-The remaining Phase 6 acceptance detail is parameterizing every existing desktop widget test to
-run against both `InteractionHost` and `TurnApiHost`; the model pipeline itself now boots and
-renders through both hosts.
+## Full widget-suite host parameterization
+
+- Added `TestHosts.newHost()` and the `-Dnaru.desktop.host=turn` selector; every widget/model test
+  that bootstraps a session or builds a `NaruSessionModel` now uses the shared selector (except
+  tests that explicitly exercise `InteractionHost` internals or `TurnApiHost` itself).
+- `MainWindow` uses the same property through `newSessionHost()` for both fresh session creation
+  and cached-session reopen, so window-level tests such as `SessionSwitchCacheTest` run over
+  either host.
+- `TaskMonitorTest` asserts the selector actually produced `TurnApiHost` in turn mode, preventing
+  a false-green run if the property were not propagated to the test JVM.
+
+### Full-suite runs
+
+| Command | Result |
+| --- | --- |
+| `DISPLAY=:3 mvn -o -B -ntp -Dnaru.desktop.host=turn install` | **BUILD SUCCESS** — full reactor with the widget suite running over `TurnApiHost` |
+| `DISPLAY=:3 mvn -o -B -ntp install` | **BUILD SUCCESS** — full reactor with the default `InteractionHost` |
+
+Phase 6's acceptance criterion is now met: the same widget/model suite passes against both
+hosts through the shared `TranscriptEvent` seam, with directives, input requests, tool calls,
+errors, hibernate boundaries and eager session boot covered.
