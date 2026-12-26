@@ -2,6 +2,7 @@ package net.thevpc.naru.desktop.ui;
 
 import net.thevpc.naru.api.model.NaruModelContext;
 import net.thevpc.naru.api.agent.NaruSession;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelProvider;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.model.NaruModelRegistrationRules;
@@ -134,6 +135,19 @@ final class SessionModelRegistrations implements ModelRegistrationGateway {
             return NaruModelRegistrationRules.supportedProtocols(s, providerType);
         } catch (RuntimeException e) {
             return Set.of();
+        }
+    }
+
+    @Override
+    public List<NaruModelParamDeclaration> paramDeclarations(String providerType) {
+        NaruSession s = session();
+        if (s == null) {
+            return List.of();
+        }
+        try {
+            return NaruModelRegistrationRules.paramDeclarations(s, providerType);
+        } catch (RuntimeException e) {
+            return List.of();
         }
     }
 

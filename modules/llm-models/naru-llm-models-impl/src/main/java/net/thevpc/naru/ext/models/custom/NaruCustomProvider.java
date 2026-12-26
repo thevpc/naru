@@ -2,6 +2,8 @@ package net.thevpc.naru.ext.models.custom;
 
 import net.thevpc.naru.api.model.NaruModelContext;
 import net.thevpc.naru.api.model.NaruCachingMode;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
+import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
 import net.thevpc.naru.ext.models.anthropic.NaruModelProtocolAnthropicCompat;
@@ -50,6 +52,22 @@ public class NaruCustomProvider extends AbstractOpenAICompatProvider {
 
     public NaruCustomProvider() {
         super("custom", new String[0]);
+    }
+
+
+    @Override
+    public List<NaruModelParamDeclaration> paramDeclarations() {
+        return List.of(
+                NaruModelParamDeclaration.of("embedding", "Embedding endpoint",
+                                "Expose this generic endpoint as an embedding provider",
+                                NaruRegistrationFields.Kind.BOOL)
+                        .withSuggestedValues("true", "false"),
+                NaruModelParamDeclaration.of("cachingMode", "Caching mode",
+                                "Override the capability-derived caching mode for this endpoint",
+                                NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("cacheMode")
+                        .withSuggestedValues(java.util.Arrays.stream(NaruCachingMode.values())
+                                .map(Enum::name).toArray(String[]::new)));
     }
 
     @Override

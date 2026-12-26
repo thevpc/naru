@@ -5,7 +5,9 @@ import net.thevpc.naru.api.model.NaruCachingMode;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelProtocol;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelRegistration;
+import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
 import net.thevpc.naru.ext.models.openai.AbstractOpenAICompatProvider;
 import net.thevpc.naru.ext.models.openai.NaruModelProtocolOpenAICompat;
@@ -40,6 +42,20 @@ public class NaruOpenRouterProvider extends AbstractOpenAICompatProvider {
 
     private NElementReader elementReader() {
         return NElementReader.ofJson();
+    }
+
+
+    @Override
+    public List<NaruModelParamDeclaration> paramDeclarations() {
+        return List.of(
+                NaruModelParamDeclaration.of("httpReferer", "HTTP Referer",
+                                "Optional HTTP-Referer attribution header sent with OpenRouter requests",
+                                NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("referer"),
+                NaruModelParamDeclaration.of("xTitle", "App title",
+                                "Optional X-Title attribution header sent with OpenRouter requests",
+                                NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("title"));
     }
 
     @Override

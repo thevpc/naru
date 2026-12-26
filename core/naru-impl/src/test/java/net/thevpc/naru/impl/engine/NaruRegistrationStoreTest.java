@@ -1,5 +1,6 @@
 package net.thevpc.naru.impl.engine;
 
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.api.model.NaruRegistrationOrigin;
@@ -177,6 +178,51 @@ public class NaruRegistrationStoreTest {
         NaruRegistrationOrigin ob = store.origin("b").get();
         Assertions.assertEquals(NaruRegistrationScope.PROJECT, ob.scopeOf("apiKey"));
         Assertions.assertNull(ob.scopeOf("url"), "a field no file declares has no scope");
+    }
+
+    @Test
+    public void declaredSecretExtrasGoPrivateFoldAliasesAndMaskOnRead() {
+        List<NaruModelParamDeclaration> declarations = List.of(NaruModelParamDeclaration
+                .of("accessToken", "Access token", "Endpoint credential",
+                        NaruRegistrationFields.Kind.TEXT)
+                .withAliases("apiToken", "api_token")
+                .withSecret(true));
+        store.setDeclarationLookup(type -> "stub".equalsIgnoreCase(type) ? declarations : List.of());
+        NaruModelRegistration reg = NaruModelRegistration.builder("local")
+                .put("provider", NElement.ofString("stub"))
+                .put("url", NElement.ofString("http://127.0.0.1:8080"))
+                .put("apiToken", NElement.ofString("sk-abcdef1234"))
+                .build();
+        store.put(reg);
+
+        String pub = publicFile.readString();
+        String priv = privateFile.readString();
+        Assertions.assertFalse(pub.contains("sk-abcdef1234"),
+                "a declared secret literal must not enter the public file");
+        Assertions.assertTrue(priv.contains("sk-abcdef1234"));
+        Assertions.assertTrue(pub.contains("url"));
+        Assertions.assertTrue(priv.contains("accessToken"), "the canonical key is written");
+        Assertions.assertFalse(priv.contains("apiToken"), "the alias does not survive a write");
+
+        NaruRegistrationStore fresh = new NaruRegistrationStore(publicFile, privateFile);
+        fresh.setDeclarationLookup(type -> "stub".equalsIgnoreCase(type) ? declarations : List.of());
+        NaruModelRegistration read = fresh.get("local").get();
+        Assertions.assertEquals(List.of("accessToken"), List.copyOf(read.extras().keySet()));
+        Assertions.assertEquals("sk-abcdef1234", read.extra("accessToken").get().asStringValue().get());
+        Assertions.assertEquals("sk-***1234",
+                read.masked().extra("accessToken").get().asStringValue().get());
+        Assertions.assertFalse(read.toString().contains("sk-abcdef1234"));
+        Assertions.assertEquals(NaruRegistrationScope.PROJECT,
+                fresh.origin("local").get().scopeOf("accessToken"));
+
+        // a hand-edited alias-spelled file folds to the canonical key and keeps its origin honest
+        publicFile.writeString("{ alias : { provider : \"stub\" , api_token : \"$MY_TOKEN\" } }");
+        NaruModelRegistration aliased = fresh.get("alias").get();
+        Assertions.assertEquals("$MY_TOKEN", aliased.extra("accessToken").get().asStringValue().get());
+        Assertions.assertEquals(java.util.Set.of("accessToken"), aliased.extras().keySet(),
+                "no raw alias key survives the read");
+        Assertions.assertEquals(NaruRegistrationScope.PROJECT,
+                fresh.origin("alias").get().scopeOf("accessToken"));
     }
 
     @Test

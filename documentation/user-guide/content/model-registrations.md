@@ -242,27 +242,72 @@ the next layer instead of locking the name out.
 
 ## 7. Per-registration parameters
 
-A registration carries any parameter a model config can carry — this is what
-replaces aliases:
+The `/model add` and `/model update` flags are generated from the core descriptor
+vocabulary (`NaruRegistrationFields.fields()`), followed by the provider type's own
+declarations (`NaruModelProvider.paramDeclarations()`). A canonical key is what is
+stored; aliases fold onto it when a file is read.
 
-| Parameter | Flag on `/model add` and `/model update` |
-|-----------|------------------------------------------|
-| pinned model / model subset | `--model=` / `--models=` |
-| API key | `--apiKey=` |
-| base URL | `--url=` |
-| `temperature` | `--temperature=` |
-| `contextLength` | `--contextLength=` |
-| `nucleusThreshold` (top_p) | `--nucleusThreshold=` |
-| `candidateCount` (top_k) | `--candidateCount=` |
-| `maxTokens` | `--maxTokens=` |
-| stop sequences | `--stop=` (repeatable) |
-| reasoning delimiters | `--thinkingTags=` |
-| chat path (wire types) | `--chatPath=` |
-| native tool calling (wire types) | `--tools=true\|false` |
-| reachability probe (wire types) | `--probe=true\|false` |
-| hide from listings | `--enabled=false` |
+### Core parameters
 
-Timeouts and retries follow the same resolution order (§6) under the instance id:
+| Group | Canonical key | Kind | Read aliases | `/model` flag |
+|-------|---------------|------|--------------|---------------|
+| Identity | `provider` | text | — | `--provider=` |
+| Identity | `protocol` | text | — | `--protocol=` |
+| Endpoint | `url` | text | `baseUrl`, `baseURL`, `endpoint`, `host` | `--url=` |
+| Endpoint | `apiKey` | text, secret | `apikey`, `api_key`, `key` | `--apiKey=` |
+| Endpoint | `chatPath` | text | — | `--chatPath=` |
+| Models | `model` | text | — | `--model=` |
+| Models | `models` | text list | — | `--models=` |
+| Sampling | `temperature` | float | — | `--temperature=` |
+| Sampling | `contextLength` | integer | — | `--contextLength=` |
+| Sampling | `maxTokens` | integer | — | `--maxTokens=` |
+| Sampling | `nucleusThreshold` | float | — | `--nucleusThreshold=` |
+| Sampling | `candidateCount` | integer | — | `--candidateCount=` |
+| Sampling | `stop` | text list | — | `--stop=` (repeatable) |
+| Behaviour | `thinkingTags` | raw element | — | `--thinkingTags=` |
+| Behaviour | `thinkingCapability` | text | — | `--thinkingCapability=` |
+| Behaviour | `thinkingDefault` | text | — | `--thinkingDefault=` |
+| Behaviour | `tools` | boolean | — | `--tools=true\|false` |
+| Behaviour | `probe` | boolean | — | `--probe=true\|false` |
+| Behaviour | `enabled` | boolean | — | `--enabled=true\|false` |
+| Behaviour | `free` | boolean | — | `--free=true\|false` |
+| Behaviour | `local` | boolean | — | `--local=true\|false` |
+| Timeouts | `timeout` | text (duration) | — | `--timeout=` |
+| Timeouts | `readTimeout` | text (duration) | — | `--readTimeout=` |
+| Timeouts | `connectTimeout` | text (duration) | — | `--connectTimeout=` |
+| Timeouts | `retryPeriod` | text (duration) | — | `--retryPeriod=` |
+| Timeouts | `maxRetries` | integer | — | `--maxRetries=` |
+
+`apiKey` aliases fold to the canonical `apiKey` field, and a literal credential is
+stored in the private file and masked in listings; a `$NAME` reference stays public
+and is interpolated at request time.
+
+### Provider-declared parameters
+
+Provider extensions declare their own knobs with a label, description, kind, aliases,
+suggested values and secret flag. They appear in `/model` completion for the selected
+provider type and in the settings form beside the core fields. The shipped
+declarations are:
+
+| Provider type | Canonical key | Kind | Read aliases | Purpose |
+|---------------|---------------|------|--------------|---------|
+| `llamacpp` | `bin` | text | `binary` | `llama-server` executable path |
+| `llamacpp` | `tmp` | text | `tmpDir` | scratch directory for downloads/staging |
+| `llamacpp` | `chatPath` | text | — | chat-path override (declared for documentation) |
+| `llamacpp` | `probe` | boolean | — | reachability probe (declared for documentation) |
+| `llamacpp` | `tools` | boolean | — | native tool calls (declared for documentation) |
+| `custom` | `embedding` | boolean | — | expose a generic endpoint as an embedding provider |
+| `custom` | `cachingMode` | text | `cacheMode` | `NONE`, `AUTOMATIC_PREFIX`, `EXPLICIT_INLINE`, `EXPLICIT_RESOURCE` |
+| `openrouter` | `httpReferer` | text | `referer` | optional `HTTP-Referer` attribution header |
+| `openrouter` | `xTitle` | text | `title` | optional `X-Title` attribution header |
+| `gemini` | `cacheTtl` | text (duration) | — | TTL for native Gemini `CachedContent` resources |
+
+Provider-owned keys that are not declared by anyone remain round-trippable as
+undeclared extras, but they have no secret/suggestion/validation treatment. A
+provider that wants a custom credential kept private must declare it with the
+secret flag.
+
+Timeouts and retries also resolve from the layered environment under the instance id:
 
 | Key | Default |
 |-----|---------|
@@ -492,8 +537,16 @@ public interface NaruModelProvider {
     default NaruModelProvider newInstance(String id) // same implementation, new instance id
     default String defaultProtocol() { return "openai"; }   // the wire spoken when --protocol is unset
     default Set<String> supportedProtocols() { return Set.of(defaultProtocol()); } // override shapes (§8)
+    default List<NaruModelParamDeclaration> paramDeclarations() { return List.of(); } // provider-owned knobs (§7)
 }
 ```
+
+`paramDeclarations()` is the additive extension point for provider-owned knobs. Each
+declaration names a canonical key, label, description, value kind (`TEXT`, `INT`,
+`FLOAT`, `BOOL`, `TEXT_LIST`, `RAW`), optional aliases/suggested values and whether a
+literal value is secret. Core fields keep priority when a provider also declares a
+core knob for documentation; everything else becomes a first-class form row and `/model`
+flag for that provider type without a core release.
 
 The two protocol members are the whole wire decision: `defaultProtocol()` is the
 provider's own wire id (a dialect provider returns `mistral`, `openrouter` or
@@ -522,16 +575,19 @@ registration — `Id · Provider · Wire · Where · On` — where **Where** say
 checkout overrides your personal entry. Selecting a row prints its parameters with
 the keys masked (`sk-***1234`), each tagged with the file it came from.
 
-The editor below the table writes one parameter at a time, the way `/settings`
-types values: an id, a parameter name, a value, and a **Project / User** radio that
-picks which file is written. The buttons are glyph-only, with tooltips:
-`✓` write, `⌫` clear that parameter, `⏻` enable or disable the selected
-registration, `×` delete it from the chosen scope, `⟳` reload from disk. Nothing
-here is a second set of rules — a write goes through `NaruModelRegistrationRules`,
-the same checks `/model add` and `/model update` apply, so an unknown provider type
-or a stripped identity refuses with the same sentence in the status line. `provider`
-and `protocol` offer their vocabularies as candidates, because guessing a provider
-type is the one typo that registers nothing.
+The editor below the table is generated from the same descriptor vocabulary: every core
+field has its own row with kind-appropriate validation, labels, suggestions and an
+owner badge, and the selected provider's declared parameters appear as first-class
+form rows in a **Provider parameters** section. Undeclared extras remain in their own
+small table, so provider-specific values still round-trip without inventing form
+controls for them. The **Project / User** radio picks which file a save writes to;
+a provider's declared secret literal is masked here and stored privately, exactly as
+in the CLI. The buttons are icon-with-tooltip controls; nothing here is a second set
+of rules — a write goes through `NaruModelRegistrationRules`, the same checks
+`/model add` and `/model update` apply, so an unknown provider type, an invalid
+declared kind or a stripped identity refuses with the same sentence in the status
+line. `provider` and `protocol` offer their vocabularies as candidates, because
+guessing a provider type is the one typo that registers nothing.
 
 Deleting says what actually survives: a scope that does not declare the id refuses
 (it would delete nothing), and a scope that does warns when the other layer still

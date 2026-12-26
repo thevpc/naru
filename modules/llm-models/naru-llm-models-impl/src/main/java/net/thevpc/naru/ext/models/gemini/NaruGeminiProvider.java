@@ -5,6 +5,8 @@ import net.thevpc.naru.api.model.NaruCachingMode;
 import net.thevpc.naru.api.model.NaruEmbeddingProtocol;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
+import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
 import net.thevpc.naru.ext.models.gemini.NaruModelProtocolGeminiNative;
 import net.thevpc.naru.ext.models.openai.AbstractOpenAICompatProvider;
@@ -50,6 +52,15 @@ public class NaruGeminiProvider extends AbstractOpenAICompatProvider {
     public NaruGeminiProvider() {
         super("gemini",new String[]{"GEMINI_API_KEY"});
 
+    }
+
+
+    @Override
+    public List<NaruModelParamDeclaration> paramDeclarations() {
+        return List.of(
+                NaruModelParamDeclaration.of("cacheTtl", "Cache TTL",
+                                "Lifetime of native Gemini CachedContent resources (duration word, e.g. 300s)",
+                                NaruRegistrationFields.Kind.TEXT));
     }
 
     @Override

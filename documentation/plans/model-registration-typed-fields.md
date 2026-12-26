@@ -1,5 +1,12 @@
 # Model registrations: from a parameter map to a typed registration
 
+Status: **implemented 2026-12-26** — Phases 1–4 landed earlier; Phase 3 (`paramDeclarations()`)
+and Phase 5 (user-guide parameter tables) completed in
+[`../done/extension-declared-registration-parameters.md`](../done/extension-declared-registration-parameters.md).
+The D1/D5 canonical-spelling choices are the shipped behavior; D6's behavior deltas are pinned
+by the typed-fields tests; D7's directive-output channel is covered by the green directive
+registration suite.
+
 A `NaruModelRegistration` is today `String id` + `Map<String, NElement> params`. The map is the
 storage form, and it is also the manipulation form — so every consumer reads state by stringly name
 and every host keeps its own private copy of "which names exist". This plan separates the two:

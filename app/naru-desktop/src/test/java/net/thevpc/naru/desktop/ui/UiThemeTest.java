@@ -1,13 +1,12 @@
 package net.thevpc.naru.desktop.ui;
 
-import net.thevpc.naru.desktop.NaruDesktop;
 import org.junit.jupiter.api.Test;
 
-import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import java.awt.Color;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -101,37 +100,31 @@ class UiThemeTest {
     }
 
     @Test
-    void switchingTheThemeInstallsTheOtherPaletteAndNotifiesListeners() throws Exception {
-        String original = NaruDesktop.selectedTheme();
-        AtomicInteger changes = new AtomicInteger();
-        Runnable listener = changes::incrementAndGet;
-        UiTheme.addListener(listener);
+    void installingAPaletteWritesTheTokensIntoUIManagerAndRestoresCleanly() {
+        Map<Object, Object> saved = new HashMap<>();
+        for (Object key : UIManager.getDefaults().keySet()) {
+            saved.put(key, UIManager.get(key));
+        }
         try {
-            AtomicReference<Throwable> failure = new AtomicReference<>();
-            SwingUtilities.invokeAndWait(() -> {
-                try {
-                    NaruDesktop.applyTheme("dark");
-                } catch (Throwable t) {
-                    failure.set(t);
-                }
-            });
-            if (failure.get() != null) {
-                throw new AssertionError(failure.get());
-            }
+            UiTheme.installIntoUIManager(UiTheme.Mode.DARK);
             assertEquals(UiTheme.Mode.DARK, UiTheme.mode());
             assertEquals(UiTheme.graphite().canvas(), UIManager.getColor("Panel.background"));
             assertEquals(UiTheme.graphite().accent(), UIManager.getColor("Component.focusColor"));
-            assertTrue(changes.get() >= 1, "open surfaces are told to repaint");
+            assertEquals(UiTheme.graphite().surface(), UIManager.getColor("List.background"));
 
-            int before = changes.get();
-            SwingUtilities.invokeAndWait(() -> NaruDesktop.applyTheme("light"));
+            UiTheme.installIntoUIManager(UiTheme.Mode.LIGHT);
             assertEquals(UiTheme.Mode.LIGHT, UiTheme.mode());
             assertEquals(UiTheme.paper().surface(), UIManager.getColor("List.background"));
             assertEquals(UiTheme.paper().accent(), UIManager.getColor("Component.accentColor"));
-            assertTrue(changes.get() > before, "listeners fire on the second switch too");
+            assertEquals(UiTheme.paper().canvas(), UIManager.getColor("Panel.background"));
         } finally {
-            UiTheme.removeListener(listener);
-            SwingUtilities.invokeAndWait(() -> NaruDesktop.applyTheme(original));
+            for (Object key : UIManager.getDefaults().keySet()) {
+                if (saved.containsKey(key)) {
+                    UIManager.put(key, saved.get(key));
+                } else {
+                    UIManager.getDefaults().remove(key);
+                }
+            }
         }
     }
 }

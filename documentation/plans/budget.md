@@ -1,5 +1,9 @@
 # Task: unify `/stats` into `/budget` — real prices, labels, levels, filtering, grouping
 
+Status: **implemented** — `/stats` is gone, `/budget` carries reports/prices/labels/`--explain`,
+the shared store and AGENT write guard are in place, and the user/architecture guide is updated
+(`documentation/architecture/budget.md`).
+
 You are working in the NARU repository (JVM-native durable actor-model AI agent runtime). The work is mostly in `extensions/naru-budget`, with touch points in `core/naru-impl` (task/session plumbing), `core/naru-api` (budget/metering types), `extensions/naru-llm-models` (usage normalization) and docs.
 
 ## 0. Ground rules

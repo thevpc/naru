@@ -12,6 +12,7 @@ import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelInfo;
 import net.thevpc.naru.api.model.NaruModelKey;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelProtocol;
 import net.thevpc.naru.api.model.NaruModelProvider;
 import net.thevpc.naru.api.model.NaruRegistrationFields;
@@ -478,6 +479,8 @@ public class NaruModelDirectiveRegistrationTest {
      * of the type (shared by every instance), as in the real providers.
      */
     public static class FakeProvider extends AbstractNaruModelProvider {
+        private List<NaruModelParamDeclaration> declarations = List.of();
+
         /**
          * no-arg constructor so {@link #newInstance(String)} can build instances
          */
@@ -487,6 +490,16 @@ public class NaruModelDirectiveRegistrationTest {
 
         FakeProvider(String type, String[] defaultEnvKeys) {
             super(type, defaultEnvKeys);
+        }
+
+        FakeProvider withDeclarations(List<NaruModelParamDeclaration> values) {
+            this.declarations = List.copyOf(values);
+            return this;
+        }
+
+        @Override
+        public List<NaruModelParamDeclaration> paramDeclarations() {
+            return declarations;
         }
 
         @Override
@@ -892,6 +905,74 @@ public class NaruModelDirectiveRegistrationTest {
         Assertions.assertTrue(out.contains("personal [empty]"), () -> out);
         Assertions.assertTrue(out.contains("HTTP 401 Unauthorized"), () -> out);
         Assertions.assertTrue(out.contains("check --apiKey"), () -> out);
+    }
+
+    // ── provider-declared parameters ─────────────────────────────────────────
+
+    private void declareStubParameters() {
+        ((FakeProvider) builtins.get("stub")).withDeclarations(List.of(
+                NaruModelParamDeclaration.of("bin", "Server binary",
+                                "Path to the server executable", NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("binary")
+                        .withSuggestedValues("/usr/bin/llama-server"),
+                NaruModelParamDeclaration.of("threads", "Threads",
+                        "Worker threads", NaruRegistrationFields.Kind.INT),
+                NaruModelParamDeclaration.of("token", "Access token",
+                                "Endpoint credential", NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("apiToken")
+                        .withSecret(true)));
+    }
+
+    @Test
+    public void declaredProviderParametersCompleteAfterTheCoreVocabulary() {
+        declareStubParameters();
+        List<String> offered = new ArrayList<>();
+        for (String v : complete("/model", "add", "x", "--provider=stub", "--")) {
+            if (v.startsWith("--") && v.endsWith("=")) {
+                offered.add(v.substring(2, v.length() - 1));
+            }
+        }
+        List<String> expected = new ArrayList<>(NaruRegistrationFields.keys());
+        expected.addAll(List.of("bin", "threads", "token"));
+        Assertions.assertEquals(expected, offered,
+                "the selected provider's declarations join the core fields in declaration order");
+        Assertions.assertTrue(complete("/model", "add", "x", "--provider=stub", "--bin=")
+                        .contains("--bin=/usr/bin/llama-server"),
+                "a declaration's suggested values drive value completion");
+        Assertions.assertTrue(complete("/model", "add", "x", "--provider=stub", "--threads=").isEmpty(),
+                "a free numeric declaration offers no guesses");
+    }
+
+    @Test
+    public void declaredProviderParametersValidateAndMaskThroughModelAdd() {
+        declareStubParameters();
+        NaruStmtResult res = add("gpu --provider=stub --binary=/opt/llama-server --threads=8 --token=sk-abcdef1234");
+        Assertions.assertEquals(NaruStmtResultType.SUCCESS, res.type(), () -> logged());
+        NaruModelRegistration reg = registrations.get("gpu");
+        Assertions.assertNotNull(reg);
+        Assertions.assertEquals(List.of("bin", "threads", "token"),
+                List.copyOf(reg.extras().keySet()),
+                "the alias folds and the canonical declaration keys are stored");
+        Assertions.assertEquals("/opt/llama-server", reg.extra("bin").get().asStringValue().get());
+        Assertions.assertEquals(8L, reg.extra("threads").get().asLongValue().orElse(-1L));
+        Assertions.assertFalse(reg.storedPairs().stream()
+                        .anyMatch(p -> "binary".equals(p.key().asStringValue().orNull())),
+                "the alias spelling never reaches the file");
+        Assertions.assertEquals("sk-***1234",
+                reg.masked().extra("token").get().asStringValue().get(),
+                "the declared secret is masked in listings");
+
+        NaruStmtResult listed = run("registered");
+        Assertions.assertEquals(NaruStmtResultType.SUCCESS, listed.type(), () -> logged());
+        Assertions.assertFalse(logged().contains("sk-abcdef1234"),
+                () -> "the registered listing leaked the declared secret: " + logged());
+        Assertions.assertTrue(logged().contains("sk-***1234"), () -> logged());
+
+        NaruStmtResult refused = add("broken --provider=stub --threads=many");
+        Assertions.assertEquals(NaruStmtResultType.ERROR, refused.type());
+        Assertions.assertTrue(logged().contains("invalid --threads"), () -> logged());
+        Assertions.assertTrue(logged().contains("whole number"), () -> logged());
+        Assertions.assertFalse(registrations.containsKey("broken"));
     }
 
     // ── autocomplete ─────────────────────────────────────────────────────────

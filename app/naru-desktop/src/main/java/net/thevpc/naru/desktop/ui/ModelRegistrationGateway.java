@@ -1,5 +1,6 @@
 package net.thevpc.naru.desktop.ui;
 
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.model.NaruRegistrationOrigin;
 import net.thevpc.naru.api.model.NaruRegistrationScope;
@@ -55,6 +56,11 @@ interface ModelRegistrationGateway {
 
     /** The wire protocols one provider type speaks. */
     Set<String> protocols(String providerType);
+
+    /** Provider-owned parameter declarations for {@code providerType}. */
+    default List<NaruModelParamDeclaration> paramDeclarations(String providerType) {
+        return List.of();
+    }
 
     /**
      * The model ids an endpoint reports for its picker, or empty when it cannot enumerate any

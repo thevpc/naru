@@ -1,6 +1,7 @@
 package net.thevpc.naru.desktop.ui;
 
 import net.thevpc.naru.api.agent.NaruTaskConfig;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.api.model.NaruRegistrationOrigin;
@@ -120,6 +121,14 @@ public final class ModelProvidersPane extends JPanel {
     private final Map<String, FieldRow> rowsByKey = new LinkedHashMap<>();
     private final FieldRow providerRow;
     private final FieldRow protocolRow;
+    /** Provider-declared extras rendered as first-class form rows for the selected type. */
+    private final List<DeclaredParamRow> declaredRows = new ArrayList<>();
+    private final Map<String, DeclaredParamRow> declaredByKey = new LinkedHashMap<>();
+    private final JPanel declaredPanel = new JPanel(new GridBagLayout());
+    private List<NaruModelParamDeclaration> currentDeclarations = List.of();
+    private String declaredProvider = "";
+    private NaruModelRegistration boundMasked;
+    private NaruRegistrationOrigin boundOrigin;
     private final ExtrasModel extrasModel = new ExtrasModel();
     private final JTable extrasTable = new JTable(extrasModel);
     private final JTextField hideField = new JTextField();
@@ -371,12 +380,237 @@ public final class ModelProvidersPane extends JPanel {
             }
             if (field == NaruRegistrationFields.PROVIDER) {
                 // which wires a provider speaks is not something this form can guess, and choosing
-                // the provider is exactly what makes the protocol and model lists worth opening
+                // the provider is exactly what makes the protocol, model and parameter lists worth
+                // opening
                 protocolRow.candidates(protocolsFor(text()));
                 refreshModelCandidates(text());
+                refreshDeclaredRows(text(), boundMasked, boundOrigin, false);
             }
             refreshStates();
         }
+    }
+
+    /** One provider-declared parameter: label, typed input and owner badge, loaded from extras. */
+    private final class DeclaredParamRow {
+        final NaruModelParamDeclaration declaration;
+        final JLabel label;
+        final JComponent widget;
+        final JLabel badge = new JLabel(" ");
+        private String storedText = "";
+        private boolean storedSet;
+
+        DeclaredParamRow(NaruModelParamDeclaration d) {
+            declaration = d;
+            label = new JLabel(d.label());
+            UiFonts.apply(label, UiFonts.CAPTION, Font.PLAIN);
+            UiFonts.apply(badge, UiFonts.CAPTION, Font.PLAIN);
+            widget = newDeclaredWidget(d);
+            UiFonts.apply(widget, UiFonts.BODY, Font.PLAIN);
+            widget.setName(FIELD_NAME + d.key());
+            candidates(declaredCandidates(d));
+            StringBuilder tip = new StringBuilder(d.key());
+            if (!d.description().isEmpty()) {
+                tip.append(": ").append(d.description());
+            }
+            tip.append('.');
+            if (!d.aliases().isEmpty()) {
+                tip.append(" Reads ").append(String.join(", ", d.aliases()))
+                        .append(", stored as ").append(d.key()).append('.');
+            }
+            if (d.isSecret()) {
+                tip.append(" A literal credential is kept in the private file and is never shown back;")
+                        .append(" typing replaces it, blanking clears it.");
+            }
+            label.setToolTipText(tip.toString());
+            widget.setToolTipText(tip.toString());
+            label.getAccessibleContext().setAccessibleName(d.label());
+            bindDeclaredChanges(widget);
+        }
+
+        String text() {
+            return widgetText(widget);
+        }
+
+        void load(NaruModelRegistration masked, NaruRegistrationOrigin origin) {
+            NElement stored = masked == null ? null : masked.extra(declaration.key()).orNull();
+            storedSet = stored != null && !stored.isNull();
+            storedText = storedSet ? declaredDisplay(declaration, stored) : "";
+            setWidgetText(widget, storedText);
+            badge.setText(ownerOf(declaration.key(), origin, storedSet ? storedText : ""));
+        }
+
+        boolean isDirty() {
+            return !text().equals(storedText);
+        }
+
+        void showState() {
+            if (isDirty()) {
+                badge.setText("-> " + currentScope().word());
+            } else {
+                badge.setText(ownerOf(declaration.key(), currentOrigin(), storedSet ? storedText : ""));
+            }
+        }
+
+        String apply(Map<String, NElement> edits) {
+            if (!isDirty()) {
+                return null;
+            }
+            String v = text();
+            if (v.isEmpty()) {
+                edits.put(declaration.key(), null);
+                return null;
+            }
+            NElement parsed;
+            try {
+                parsed = parseDeclared(declaration, v);
+            } catch (RuntimeException e) {
+                return declaration.key() + " could not be read: " + e.getMessage();
+            }
+            if (parsed == null) {
+                return declaration.key() + " wants " + declarationWords(declaration.kind())
+                        + ", not '" + v + "'";
+            }
+            edits.put(declaration.key(), parsed);
+            return null;
+        }
+
+        @SuppressWarnings("unchecked")
+        void candidates(List<String> values) {
+            if (widget instanceof JComboBox<?> box) {
+                setCandidates((JComboBox<String>) box, values);
+            } else if (widget instanceof MultiValueField multi) {
+                multi.setCandidates(values);
+            }
+        }
+
+        private JComponent newDeclaredWidget(NaruModelParamDeclaration d) {
+            if (d.kind() == NaruRegistrationFields.Kind.TEXT_LIST) {
+                return new MultiValueField(d.key(), d.description(), this::declaredEdited);
+            }
+            if (d.kind() == NaruRegistrationFields.Kind.BOOL || !d.suggestedValues().isEmpty()) {
+                JComboBox<String> box = new JComboBox<>();
+                box.setEditable(true);
+                JTextField editor = (JTextField) box.getEditor().getEditorComponent();
+                editor.setColumns(24);
+                editor.putClientProperty("JTextField.placeholderText", d.key());
+                return box;
+            }
+            JTextField tf = new JTextField();
+            tf.setColumns(24);
+            tf.putClientProperty("JTextField.placeholderText", d.key());
+            return tf;
+        }
+
+        private void bindDeclaredChanges(JComponent w) {
+            if (w instanceof MultiValueField) {
+                return;
+            }
+            JTextField editor = w instanceof JComboBox<?> box
+                    ? (JTextField) box.getEditor().getEditorComponent()
+                    : (JTextField) w;
+            editor.getDocument().addDocumentListener(new DocumentListener() {
+                @Override public void insertUpdate(DocumentEvent e) { declaredEdited(); }
+                @Override public void removeUpdate(DocumentEvent e) { declaredEdited(); }
+                @Override public void changedUpdate(DocumentEvent e) { declaredEdited(); }
+            });
+            if (w instanceof JComboBox<?> box) {
+                box.addActionListener(e -> declaredEdited());
+            }
+        }
+
+        private void declaredEdited() {
+            if (!loading) {
+                refreshStates();
+            }
+        }
+    }
+
+    private static List<String> declaredCandidates(NaruModelParamDeclaration d) {
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        if (d.kind() == NaruRegistrationFields.Kind.BOOL) {
+            values.addAll(FLAG_VALUES);
+        }
+        values.addAll(d.suggestedValues());
+        return new ArrayList<>(values);
+    }
+
+    /**
+     * Load the selected provider type's declarations into their own form section. Core keys stay
+     * in the core rows (a provider may declare a core knob for documentation; it must not duplicate
+     * the widget), and undeclared extras remain in the raw table.
+     */
+    private void refreshDeclaredRows(String providerType, NaruModelRegistration masked,
+                                     NaruRegistrationOrigin origin, boolean force) {
+        String type = providerType == null ? "" : providerType.trim();
+        List<NaruModelParamDeclaration> all;
+        try {
+            all = gateway.paramDeclarations(type);
+        } catch (RuntimeException e) {
+            all = List.of();
+        }
+        List<NaruModelParamDeclaration> next = new ArrayList<>();
+        if (all != null) {
+            for (NaruModelParamDeclaration d : all) {
+                if (d != null && NaruRegistrationFields.find(d.key()) == null
+                        && next.stream().noneMatch(x -> x.key().equalsIgnoreCase(d.key()))) {
+                    next.add(d);
+                }
+            }
+        }
+        if (!force && type.equalsIgnoreCase(declaredProvider) && next.equals(currentDeclarations)) {
+            return;
+        }
+        declaredProvider = type;
+        currentDeclarations = List.copyOf(next);
+        declaredRows.clear();
+        declaredByKey.clear();
+        declaredPanel.removeAll();
+        NaruModelRegistration effective = masked == null ? null
+                : currentDeclarations.isEmpty() ? masked : masked.withDeclarations(currentDeclarations);
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(3, 0, 3, 10);
+        c.anchor = GridBagConstraints.WEST;
+        int y = 0;
+        if (!currentDeclarations.isEmpty()) {
+            JLabel header = new JLabel("Provider parameters");
+            UiFonts.apply(header, UiFonts.CAPTION, Font.BOLD);
+            c.gridx = 0;
+            c.gridy = y++;
+            c.gridwidth = 3;
+            c.weightx = 0;
+            c.fill = GridBagConstraints.NONE;
+            declaredPanel.add(header, c);
+            c.gridwidth = 1;
+        }
+        for (NaruModelParamDeclaration d : currentDeclarations) {
+            DeclaredParamRow row = new DeclaredParamRow(d);
+            declaredRows.add(row);
+            declaredByKey.put(d.key().toLowerCase(Locale.ROOT), row);
+            row.load(effective, origin);
+            c.gridy = y;
+            c.gridx = 0;
+            c.weightx = 0;
+            c.fill = GridBagConstraints.NONE;
+            declaredPanel.add(row.label, c);
+            c.gridx = 1;
+            c.weightx = 1;
+            c.fill = GridBagConstraints.HORIZONTAL;
+            declaredPanel.add(row.widget, c);
+            c.gridx = 2;
+            c.weightx = 0;
+            c.fill = GridBagConstraints.NONE;
+            declaredPanel.add(row.badge, c);
+            y++;
+        }
+        extrasModel.load(effective, origin);
+        declaredPanel.revalidate();
+        declaredPanel.repaint();
+        form.revalidate();
+        form.repaint();
+    }
+
+    private DeclaredParamRow declaredRow(String key) {
+        return key == null ? null : declaredByKey.get(key.toLowerCase(Locale.ROOT));
     }
 
     private void buildForm() {
@@ -418,6 +652,16 @@ public final class ModelProvidersPane extends JPanel {
             form.add(row.badge, c);
             y++;
         }
+        declaredPanel.setOpaque(false);
+        c.gridx = 0;
+        c.gridy = y;
+        c.gridwidth = 3;
+        c.weightx = 1;
+        c.weighty = 0;
+        c.anchor = GridBagConstraints.WEST;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        form.add(declaredPanel, c);
+        y++;
         // keeps the blocks at the top of a tall page instead of letting the grid space them out
         c.gridx = 0;
         c.gridy = y;
@@ -521,7 +765,16 @@ public final class ModelProvidersPane extends JPanel {
         private String typedKey = "";
 
         void load(NaruModelRegistration masked, NaruRegistrationOrigin origin) {
-            held = masked == null ? List.of() : new ArrayList<>(masked.extras().entrySet());
+            List<Map.Entry<String, NElement>> kept = new ArrayList<>();
+            if (masked != null) {
+                for (Map.Entry<String, NElement> e : masked.extras().entrySet()) {
+                    // a provider-declared knob has its own form row; only undeclared extras stay here
+                    if (NaruRegistrationFields.findDeclaration(currentDeclarations, e.getKey()) == null) {
+                        kept.add(e);
+                    }
+                }
+            }
+            held = kept;
             this.origin = origin;
             typedKey = "";
             fireTableDataChanged();
@@ -689,13 +942,20 @@ public final class ModelProvidersPane extends JPanel {
             if (row != null) {
                 idField.setText(row.id);
             }
+                NaruRegistrationOrigin origin = row == null ? null : row.origin;
+            String providerType = row == null ? "" : row.registration.endpointType();
+            List<NaruModelParamDeclaration> declarations = row == null ? List.of()
+                    : gateway.paramDeclarations(providerType);
             NaruModelRegistration masked = row == null ? null : row.registration.masked();
-            NaruRegistrationOrigin origin = row == null ? null : row.origin;
+            if (masked != null && declarations != null && !declarations.isEmpty()) {
+                masked = masked.withDeclarations(declarations).masked();
+            }
+            boundMasked = masked;
+            boundOrigin = origin;
             for (FieldRow fr : fieldRows) {
                 fr.load(masked, origin);
             }
-            extrasModel.load(masked, origin);
-            String providerType = row == null ? "" : providerRow.text();
+            refreshDeclaredRows(providerType, masked, origin, true);
             protocolRow.candidates(protocolsFor(providerType));
             refreshModelCandidates(providerType);
             updateDetail(row);
@@ -712,7 +972,8 @@ public final class ModelProvidersPane extends JPanel {
     }
 
     private boolean hasDirty() {
-        return fieldRows.stream().anyMatch(FieldRow::isDirty);
+        return fieldRows.stream().anyMatch(FieldRow::isDirty)
+                || declaredRows.stream().anyMatch(DeclaredParamRow::isDirty);
     }
 
     /** Repaint the per-row state after an edit: which rows will be written, and into which file. */
@@ -722,6 +983,13 @@ public final class ModelProvidersPane extends JPanel {
             fr.showState();
             if (fr.isDirty()) {
                 changed.add(fr.text().isEmpty() ? fr.field.key() + " (cleared)" : fr.field.key());
+            }
+        }
+        for (DeclaredParamRow dr : declaredRows) {
+            dr.showState();
+            if (dr.isDirty()) {
+                changed.add(dr.text().isEmpty() ? dr.declaration.key() + " (cleared)"
+                        : dr.declaration.key());
             }
         }
         saveButton.setEnabled(gateway.isAvailable() && !changed.isEmpty());
@@ -757,6 +1025,13 @@ public final class ModelProvidersPane extends JPanel {
         Map<String, NElement> edits = new LinkedHashMap<>();
         for (FieldRow fr : fieldRows) {
             String problem = fr.apply(edits);
+            if (problem != null) {
+                status.setText("not saved: " + problem);
+                return;
+            }
+        }
+        for (DeclaredParamRow dr : declaredRows) {
+            String problem = dr.apply(edits);
             if (problem != null) {
                 status.setText("not saved: " + problem);
                 return;
@@ -955,7 +1230,10 @@ public final class ModelProvidersPane extends JPanel {
             detail.setToolTipText(null);
             return;
         }
-        NaruModelRegistration masked = row.registration.masked();
+        List<NaruModelParamDeclaration> declarations = gateway.paramDeclarations(row.registration.endpointType());
+        NaruModelRegistration masked = declarations == null || declarations.isEmpty()
+                ? row.registration.masked()
+                : row.registration.withDeclarations(declarations).masked();
         Map<String, List<String>> byScope = new LinkedHashMap<>();
         for (NaruRegistrationFields.Field<?> f : NaruRegistrationFields.fields()) {
             if (f.get(masked) == null) {
@@ -967,7 +1245,9 @@ public final class ModelProvidersPane extends JPanel {
         }
         for (String key : masked.extras().keySet()) {
             NaruRegistrationScope from = row.origin == null ? null : row.origin.scopeOf(key);
-            byScope.computeIfAbsent((from == null ? "?" : from.word()) + " (undeclared)",
+            String scopeWord = from == null ? "?" : from.word();
+            boolean declared = NaruRegistrationFields.findDeclaration(declarations, key) != null;
+            byScope.computeIfAbsent(declared ? scopeWord : scopeWord + " (undeclared)",
                     k -> new ArrayList<>()).add(key);
         }
         StringBuilder sb = new StringBuilder();
@@ -1177,22 +1457,99 @@ public final class ModelProvidersPane extends JPanel {
         box.setModel(next);
     }
 
+    private static String declaredDisplay(NaruModelParamDeclaration d, NElement stored) {
+        Object parsed = d.parse(stored);
+        if (parsed == null) {
+            return NaruTaskConfig.toText(stored);
+        }
+        if (parsed instanceof List<?> items) {
+            StringBuilder sb = new StringBuilder();
+            for (Object o : items) {
+                if (sb.length() > 0) {
+                    sb.append(", ");
+                }
+                sb.append(NaruTaskConfig.toText(o));
+            }
+            return sb.toString();
+        }
+        return NaruTaskConfig.toText(parsed);
+    }
+
+    private static NElement parseDeclared(NaruModelParamDeclaration d, String v) {
+        switch (d.kind()) {
+            case BOOL:
+                return NLiteral.of(v.trim().toLowerCase(Locale.ROOT)).asBoolean()
+                        .map(NElement::of).orNull();
+            case INT:
+                return NLiteral.of(v).asLong().isPresent() ? NaruTaskConfig.parseValue(v) : null;
+            case FLOAT:
+                return NLiteral.of(v).asDouble().isPresent() ? NaruTaskConfig.parseValue(v) : null;
+            case TEXT_LIST: {
+                List<String> items = new ArrayList<>();
+                for (String part : v.split(",")) {
+                    String item = part.trim();
+                    if (!item.isEmpty()) {
+                        items.add(item);
+                    }
+                }
+                return NElement.ofArray(items.stream().map(NElement::ofString).toArray(NElement[]::new));
+            }
+            case RAW: {
+                char head = v.charAt(0);
+                return head == '{' || head == '['
+                        ? NElementReader.ofTson().read(v)
+                        : NaruTaskConfig.parseValue(v);
+            }
+            default:
+                return NElement.ofString(v);
+        }
+    }
+
+    private static String declarationWords(NaruRegistrationFields.Kind kind) {
+        switch (kind) {
+            case BOOL:
+                return "true or false, or blank to clear";
+            case INT:
+                return "a whole number";
+            case FLOAT:
+                return "a number";
+            case TEXT_LIST:
+                return "a comma-separated list";
+            case RAW:
+                return "a value or structured element";
+            default:
+                return "text";
+        }
+    }
+
     /** The input for one declared parameter, by its canonical name; null when there is no such row. */
     JComponent fieldInput(String key) {
         FieldRow row = rowsByKey.get(key);
-        return row == null ? null : row.widget;
+        if (row != null) {
+            return row.widget;
+        }
+        DeclaredParamRow declared = declaredRow(key);
+        return declared == null ? null : declared.widget;
     }
 
     /** The badge beside that input: which file owns the value, or where an unsaved write goes. */
     JLabel fieldBadge(String key) {
         FieldRow row = rowsByKey.get(key);
-        return row == null ? null : row.badge;
+        if (row != null) {
+            return row.badge;
+        }
+        DeclaredParamRow declared = declaredRow(key);
+        return declared == null ? null : declared.badge;
     }
 
     /** What one field's widget holds right now, as the reader sees it. */
     String fieldText(String key) {
         FieldRow row = rowsByKey.get(key);
-        return row == null ? null : row.text();
+        if (row != null) {
+            return row.text();
+        }
+        DeclaredParamRow declared = declaredRow(key);
+        return declared == null ? null : declared.text();
     }
 
     private JPanel buildHiddenPanel() {

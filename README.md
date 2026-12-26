@@ -172,10 +172,7 @@ Architecture deep-dives live in [`documentation/architecture/`](documentation/ar
 
 ## TODO
 
-- [ ] **Extension-declared model registration parameters** — provider-owned parameter
-  declarations across core, CLI and desktop.
-- [ ] **Live provider verification** — credential-backed checks where credentials are
-  available; unavailable providers remain explicitly unverified.
+No open items.
 
 ---
 

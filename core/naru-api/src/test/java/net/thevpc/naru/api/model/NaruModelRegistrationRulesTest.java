@@ -272,6 +272,50 @@ public class NaruModelRegistrationRulesTest {
     }
 
     @Test
+    public void providerDeclaredFieldsFoldAliasesValidateKindsAndMaskSecrets() {
+        NaruModelParamDeclaration bin = NaruModelParamDeclaration.of("bin", "Server binary",
+                        "Path to the server executable", NaruRegistrationFields.Kind.TEXT)
+                .withAliases("binary");
+        NaruModelParamDeclaration threads = NaruModelParamDeclaration.of("threads", "Threads",
+                "Worker threads", NaruRegistrationFields.Kind.INT);
+        NaruModelParamDeclaration token = NaruModelParamDeclaration.of("accessToken", "Access token",
+                        "Endpoint credential", NaruRegistrationFields.Kind.TEXT)
+                .withAliases("token")
+                .withSecret(true);
+        builtins.put("declared", new FakeProvider("declared", null, Set.of())
+                .withDeclarations(List.of(bin, threads, token)));
+
+        java.util.Map<String, NElement> edits = new LinkedHashMap<>();
+        edits.put("provider", NElement.ofString("declared"));
+        edits.put("binary", NElement.ofString("/opt/llama-server"));
+        edits.put("threads", NElement.ofString("8"));
+        edits.put("token", NElement.ofString("sk-abcdef1234"));
+        NaruModelRegistrationRules.Outcome out = NaruModelRegistrationRules.apply(session, "gpu", edits, false);
+        Assertions.assertTrue(out.isOk(), out.problem());
+        NaruModelRegistration reg = out.registration();
+        Assertions.assertEquals(List.of("bin", "threads", "accessToken"),
+                List.copyOf(reg.extras().keySet()),
+                "aliases fold onto their canonical keys");
+        Assertions.assertEquals("/opt/llama-server", reg.extra("bin").get().asStringValue().get());
+        Assertions.assertEquals(8L, reg.extra("threads").get().asLongValue().orElse(-1L),
+                "the declared integer kind normalizes the text");
+        Assertions.assertEquals("sk-***1234",
+                reg.masked().extra("accessToken").get().asStringValue().get(),
+                "a declared secret masks in display output");
+        Assertions.assertFalse(reg.masked().toString().contains("sk-abcdef1234"));
+        Assertions.assertEquals(List.of(bin, threads, token),
+                NaruModelRegistrationRules.paramDeclarations(session, "declared"));
+
+        java.util.Map<String, NElement> bad = new LinkedHashMap<>();
+        bad.put("provider", NElement.ofString("declared"));
+        bad.put("threads", NElement.ofString("many"));
+        NaruModelRegistrationRules.Outcome refused = NaruModelRegistrationRules.apply(session, "bad", bad, false);
+        Assertions.assertFalse(refused.isOk());
+        Assertions.assertTrue(refused.problem().contains("invalid --threads"), refused.problem());
+        Assertions.assertTrue(refused.problem().contains("whole number"), refused.problem());
+    }
+
+    @Test
     public void providerMenuForAFormListsTypesNotInstances() {
         registrations.put("personal", NaruModelRegistration.of("personal", "gemini"));
         List<String> types = NaruModelRegistrationRules.providerTypes(session);
@@ -292,6 +336,7 @@ public class NaruModelRegistrationRulesTest {
         private final String defaultProtocol;
         private final Set<String> supported;
         private final Map<String, String> params = new LinkedHashMap<>();
+        private List<NaruModelParamDeclaration> declarations = List.of();
 
         FakeProvider(String type, String defaultProtocol, Set<String> supported) {
             this.type = type;
@@ -299,6 +344,12 @@ public class NaruModelRegistrationRulesTest {
             this.supported = supported;
         }
 
+        FakeProvider withDeclarations(List<NaruModelParamDeclaration> values) {
+            this.declarations = List.copyOf(values);
+            return this;
+        }
+
+        @Override public List<NaruModelParamDeclaration> paramDeclarations() { return declarations; }
         @Override public String name() { return type; }
         @Override public String type() { return type; }
         @Override public String defaultProtocol() { return defaultProtocol; }

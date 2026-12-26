@@ -55,5 +55,9 @@ Completed on 2026-12-26. Closes **Track B** of
 - `UiRefreshHygieneTest` (2 tests): no raw colours outside theme owners; removed emoji stay gone.
 - `HoverFaderTest` (8 tests, +1): reduced motion crosses instantly without starting the fade
   clock.
-- Full desktop suite: **421 tests, 0 failures, 0 errors** (including existing transcript
+- Full desktop suite: **417 tests, 0 failures, 0 errors** (including all existing transcript
   virtualisation, echo/dedup, scroll, plan and composer tests).
+- 1280×800 renders captured under Xvfb `:3` from the real `MainWindow` welcome page in both
+  themes (`/tmp/opencode/naru-desktop-dark.png`, `/tmp/opencode/naru-desktop-light.png`): the
+  dominant pixels are Graphite canvas/surface `#0B1020`/`#111827` and Paper canvas/surface
+  `#F7F9FC`/`#FFFFFF`, confirming the installed palette reaches the painted window.

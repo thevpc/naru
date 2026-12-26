@@ -1,6 +1,7 @@
 package net.thevpc.naru.desktop.ui;
 
 import net.thevpc.naru.api.agent.NaruTaskConfig;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.api.model.NaruRegistrationOrigin;
@@ -404,6 +405,96 @@ class ModelProvidersPaneTest {
         Assertions.assertNotNull(notice, "empty is explained, not left to be guessed");
     }
 
+    // ── provider-declared parameters ──────────────────────────────────────────
+
+    @Test
+    void declaredProviderExtrasRenderInTheFormWithLabelsOwnersAndMaskedSecrets() throws Exception {
+        gateway.declare("llamacpp",
+                NaruModelParamDeclaration.of("bin", "Server binary",
+                        "Path to the server executable", NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("binary").withSuggestedValues("/usr/bin/llama-server"),
+                NaruModelParamDeclaration.of("threads", "Threads",
+                        "Worker threads", NaruRegistrationFields.Kind.INT),
+                NaruModelParamDeclaration.of("accessToken", "Access token",
+                        "Optional endpoint credential", NaruRegistrationFields.Kind.TEXT)
+                        .withSecret(true));
+        Map<String, NElement> local = new LinkedHashMap<>();
+        local.put("provider", NElement.of("llamacpp"));
+        local.put("bin", NElement.of("/usr/bin/llama-server"));
+        local.put("accessToken", NElement.of("sk-literal-9999"));
+        local.put("n_ctx", NElement.of(4096L));
+        gateway.put("local", NaruRegistrationScope.PROJECT, local);
+        refresh();
+        selectId("local");
+
+        Assertions.assertNotNull(onEdtReturn(() -> pane.fieldInput("bin")));
+        Assertions.assertNotNull(onEdtReturn(() -> pane.fieldInput("threads")));
+        Assertions.assertNotNull(onEdtReturn(() -> pane.fieldInput("accessToken")));
+        Assertions.assertEquals("/usr/bin/llama-server",
+                onEdtReturn(() -> pane.fieldText("bin")));
+        Assertions.assertEquals("project", onEdtReturn(() -> pane.fieldBadge("bin").getText()));
+        JLabel binLabel = onEdtReturn(() -> first(pane, JLabel.class,
+                l -> "Server binary".equals(l.getText())));
+        Assertions.assertNotNull(binLabel, "the declaration's human label heads its row");
+        Assertions.assertEquals("sk-***9999", onEdtReturn(() -> pane.fieldText("accessToken")),
+                "a declared secret is masked in the form");
+        Assertions.assertFalse(onEdtReturn(() -> pane.fieldText("accessToken"))
+                .contains("literal"), "the literal credential never reaches the screen");
+
+        List<List<String>> extras = onEdtReturn(() -> {
+            JTable table = extras();
+            List<List<String>> out = new ArrayList<>();
+            for (int r = 0; r < table.getRowCount(); r++) {
+                List<String> row = new ArrayList<>();
+                for (int c = 0; c < table.getColumnCount(); c++) {
+                    row.add(String.valueOf(table.getValueAt(r, c)));
+                }
+                out.add(row);
+            }
+            return out;
+        });
+        Assertions.assertEquals(List.of("n_ctx", ""), extras.stream().map(r -> r.get(0)).toList(),
+                "declared knobs have their own form rows; only undeclared extras stay in the raw table");
+        JLabel detail = onEdtReturn(() -> first(pane, JLabel.class,
+                l -> String.valueOf(l.getText()).contains("n_ctx")));
+        Assertions.assertNotNull(detail);
+        Assertions.assertTrue(String.valueOf(detail.getText()).contains("n_ctx from project (undeclared)"),
+                "the detail line tags only the undeclared knob: " + detail.getText());
+
+        onEdt(() -> {
+            setInput("bin", "/opt/llama-server");
+            setInput("threads", "8");
+            button("✓").doClick();
+        });
+        Assertions.assertEquals(List.of("save project update local bin=/opt/llama-server, threads=8"),
+                gateway.writes, "both declared fields travel in the one save, in declaration order");
+        Assertions.assertEquals("/opt/llama-server",
+                gateway.store("local").params.get("bin").asStringValue().orElse(null));
+        Assertions.assertEquals(8L,
+                gateway.store("local").params.get("threads").asLongValue().orElse(-1L));
+    }
+
+    @Test
+    void aDeclaredFieldRefusesTextItCannotReadAsItsKind() throws Exception {
+        gateway.declare("llamacpp",
+                NaruModelParamDeclaration.of("threads", "Threads",
+                        "Worker threads", NaruRegistrationFields.Kind.INT));
+        Map<String, NElement> local = new LinkedHashMap<>();
+        local.put("provider", NElement.of("llamacpp"));
+        gateway.put("threads-test", NaruRegistrationScope.PROJECT, local);
+        refresh();
+        selectId("threads-test");
+        onEdt(() -> {
+            setInput("threads", "many");
+            button("✓").doClick();
+        });
+        Assertions.assertEquals(List.of(), gateway.writes,
+                "an unreadable declared integer must not be filed as a string");
+        JLabel problem = onEdtReturn(() -> first(pane, JLabel.class,
+                l -> String.valueOf(l.getText()).contains("threads wants a whole number")));
+        Assertions.assertNotNull(problem);
+    }
+
     // ── the undeclared parameters ─────────────────────────────────────────────
 
     @Test
@@ -604,8 +695,21 @@ class ModelProvidersPaneTest {
         final Map<String, List<String>> projectFields = new LinkedHashMap<>();
         final Map<String, List<String>> userFields = new LinkedHashMap<>();
         final Map<String, List<String>> models = new LinkedHashMap<>();
+        final Map<String, List<NaruModelParamDeclaration>> declarations = new LinkedHashMap<>();
         final List<String> writes = new ArrayList<>();
         boolean available = true;
+
+        void declare(String providerType, NaruModelParamDeclaration... values) {
+            declarations.put(providerType.toLowerCase(java.util.Locale.ROOT), List.of(values));
+        }
+
+        @Override
+        public List<NaruModelParamDeclaration> paramDeclarations(String providerType) {
+            if (providerType == null) {
+                return List.of();
+            }
+            return declarations.getOrDefault(providerType.toLowerCase(java.util.Locale.ROOT), List.of());
+        }
 
         static final class FakeRegistration {
             final String id;

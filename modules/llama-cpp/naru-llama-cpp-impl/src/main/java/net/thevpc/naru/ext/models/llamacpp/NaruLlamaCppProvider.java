@@ -7,7 +7,9 @@ import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelKey;
 import net.thevpc.naru.api.model.NaruModelInfo;
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelProtocol;
+import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.api.model.NaruModelPsResult;
 import net.thevpc.naru.api.model.NaruThinkingCapability;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
@@ -59,6 +61,36 @@ public class NaruLlamaCppProvider extends AbstractOpenAICompatProvider {
 
     public NaruLlamaCppProvider() {
         super("llamacpp", new String[0]);
+    }
+
+
+    /**
+     * llama.cpp's own registration knobs. The core vocabulary owns endpoint/timeout/sampling
+     * fields; these are the knobs specific to the local server lifecycle and are declared here
+     * rather than inferred from their names in the store or the desktop form.
+     */
+    @Override
+    public List<NaruModelParamDeclaration> paramDeclarations() {
+        return List.of(
+                NaruModelParamDeclaration.of("bin", "Server binary",
+                                "Path to the llama-server executable (defaults to the managed binary under llamacpp.home)",
+                                NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("binary"),
+                NaruModelParamDeclaration.of("tmp", "Temporary directory",
+                                "Scratch directory used for llama.cpp downloads and staging files",
+                                NaruRegistrationFields.Kind.TEXT)
+                        .withAliases("tmpDir"),
+                NaruModelParamDeclaration.of("chatPath", "Chat path",
+                                "Override the OpenAI-compatible chat path (default v1/chat/completions)",
+                                NaruRegistrationFields.Kind.TEXT),
+                NaruModelParamDeclaration.of("probe", "Probe endpoint",
+                                "Check the server before listing models",
+                                NaruRegistrationFields.Kind.BOOL)
+                        .withSuggestedValues("true", "false"),
+                NaruModelParamDeclaration.of("tools", "Native tool calls",
+                                "Advertise and accept native tool calls on this endpoint",
+                                NaruRegistrationFields.Kind.BOOL)
+                        .withSuggestedValues("true", "false"));
     }
 
     @Override

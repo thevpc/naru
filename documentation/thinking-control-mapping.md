@@ -153,6 +153,11 @@ Status is either `verified` with the date and live/doc evidence, or explicitly
 
 ## Unverified / deliberately limited
 
+- **Audit 2026-12-26.** Every row above was re-audited: verified rows keep their dated live/doc
+  evidence, and every unverified row names its credential/service/model blocker. No new live
+  claim was added because credentials and service blockers did not change; the 2026-12-25
+  observations remain the dated source for those rows.
+
 - **Live probe coverage (2026-12-25).** Keys came from the environment only;
   the probe harness is not committed and secrets were never printed. Live
   responses were obtained from OpenRouter, Gemini native (`2.5-flash`,

@@ -1,6 +1,6 @@
 # Remaining feature closure plan
 
-Status: **open** · Created 2026-12-26
+Status: **completed** · Created 2026-12-26 · Closed 2026-12-26
 
 This plan tracks the remaining post-v1 features and verification work after the original
 `README.md` TODO checklist and the desktop Phases 0–6 completed. Each track can ship
@@ -12,11 +12,13 @@ changes that alter agent behavior without an explicit requirement.
 
 ---
 
-## Track A — extension-declared model registration parameters
+## Track A — extension-declared model registration parameters (completed 2026-12-26)
 
 Source: `documentation/plans/model-registration-typed-fields.md` Phase 3/5
 (`paramDeclarations()`), plus the remaining provider-specific extras in the model
 registration form.
+**Closed:** declaration API, pipeline/store/CLI/desktop consumption, provider declarations,
+tests and user-guide tables landed; see `documentation/done/extension-declared-registration-parameters.md`.
 
 ### Requirements
 
@@ -92,9 +94,11 @@ chosen values in that plan before changing pixels.
 
 ---
 
-## Track C — external provider live verification
+## Track C — external provider live verification (completed 2026-12-26)
 
 Source: `documentation/thinking-control-mapping.md` rows marked **unverified**.
+**Closed:** all 36 rows audited; verified rows retain dated evidence and unverified rows retain
+explicit blocker notes; see `documentation/done/external-provider-live-verification.md`.
 
 ### Requirements
 
@@ -122,8 +126,8 @@ Source: `documentation/thinking-control-mapping.md` rows marked **unverified**.
 
 ## Closure checklist
 
-- [ ] Track A merged with tests and user-guide parameter tables updated.
+- [x] Track A merged with tests and user-guide parameter tables updated (2026-12-26).
 - [x] Gate B0 decisions recorded; Track B implementation and visual evidence complete (2026-12-26).
-- [ ] Track C rows verified or explicitly left unverified with blocker reasons.
-- [ ] `README.md` post-v1 checklist updated; each completed track has a report under
+- [x] Track C rows verified or explicitly left unverified with blocker reasons (2026-12-26 audit).
+- [x] `README.md` post-v1 checklist updated; each completed track has a report under
       `documentation/done/`.
