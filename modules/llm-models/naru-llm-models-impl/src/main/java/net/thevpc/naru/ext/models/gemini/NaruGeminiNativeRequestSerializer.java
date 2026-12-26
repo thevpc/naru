@@ -56,84 +56,21 @@ public class NaruGeminiNativeRequestSerializer implements NaruCacheAwareRequestS
                               NaruCachePlanView plan) {
         NObjectElementBuilder body = NElement.ofObjectBuilder();
 
+        String cachedContent = cachedResourceId(plan, request);
+        List<NaruMessage> messages = messagesForRequest(request, plan, cachedContent != null);
+        List<NaruToolDefinition> tools = toolsForRequest(request, plan, cachedContent != null);
+
         List<NElement> systemParts = new ArrayList<>();
         NArrayElementBuilder contents = NElement.ofArrayBuilder();
-
-        if (request.messages() != null) {
-            for (NaruMessage m : request.messages()) {
-                if (m.getRole() == NaruRole.system) {
-                    addTextPart(systemParts, m.getFilteredContent());
-                    continue;
-                }
-                if (m.getRole() == NaruRole.tool) {
-                    contents.add(functionResponse(m));
-                    continue;
-                }
-                String role = m.getRole() == NaruRole.assistant ? "model" : "user";
-                NObjectElementBuilder content = NElement.ofObjectBuilder();
-                content.set("role", role);
-                List<NElement> parts = new ArrayList<>();
-                if (m.getContent() != null && !m.getFilteredContent().isEmpty()) {
-                    addTextPart(parts, m.getFilteredContent());
-                }
-                if (m.getImages() != null) {
-                    for (String img : m.getImages()) {
-                        NObjectElementBuilder inline = NElement.ofObjectBuilder();
-                        inline.set("inline_data", inlineData(img).build());
-                        parts.add(inline.build());
-                    }
-                }
-                if (m.getToolCalls() != null) {
-                    for (NaruToolCall tc : m.getToolCalls()) {
-                        NObjectElementBuilder call = NElement.ofObjectBuilder();
-                        call.set("name", tc.getName());
-                        call.set("args", NElement.of(tc.getArguments() != null
-                                ? tc.getArguments() : new LinkedHashMap<>()));
-                        NObjectElementBuilder fn = NElement.ofObjectBuilder();
-                        fn.set("functionCall", call.build());
-                        parts.add(fn.build());
-                    }
-                }
-                if (parts.isEmpty()) {
-                    // Gemini rejects a contents entry with no parts, and an empty
-                    // assistant turn happens when a model call produced nothing
-                    // usable. Send a single space rather than an invalid request.
-                    addTextPart(parts, " ");
-                }
-                NArrayElementBuilder partArr = NElement.ofArrayBuilder();
-                for (NElement p : parts) {
-                    partArr.add(p);
-                }
-                content.set("parts", partArr.build());
-                contents.add(content.build());
-            }
-        }
+        appendMessages(messages, systemParts, contents);
         body.set("contents", contents.build());
 
         if (!systemParts.isEmpty()) {
-            NObjectElementBuilder instruction = NElement.ofObjectBuilder();
-            instruction.set("role", "system");
-            NArrayElementBuilder arr = NElement.ofArrayBuilder();
-            for (NElement p : systemParts) {
-                arr.add(p);
-            }
-            instruction.set("parts", arr.build());
-            body.set("systemInstruction", instruction.build());
+            body.set("systemInstruction", systemInstruction(systemParts));
         }
-
-        List<NaruToolDefinition> tools = request.tools();
-        if (tools != null && !tools.isEmpty()) {
-            NArrayElementBuilder declarations = NElement.ofArrayBuilder();
-            for (NaruToolDefinition t : tools) {
-                if (t instanceof NaruToolDefinitionFunction) {
-                    declarations.add(declaration((NaruToolDefinitionFunction) t));
-                }
-            }
-            NObjectElementBuilder toolObj = NElement.ofObjectBuilder();
-            toolObj.set("functionDeclarations", declarations.build());
-            NArrayElementBuilder toolArr = NElement.ofArrayBuilder();
-            toolArr.add(toolObj.build());
-            body.set("tools", toolArr.build());
+        appendTools(tools, body);
+        if (cachedContent != null) {
+            body.set("cachedContent", cachedContent);
         }
 
         NObjectElementBuilder genConfig = NElement.ofObjectBuilder();
@@ -179,6 +116,165 @@ public class NaruGeminiNativeRequestSerializer implements NaruCacheAwareRequestS
         body.set("generationConfig", genConfig.build());
 
         return body.build();
+    }
+
+    /**
+     * Builds the body for {@code POST /v1beta/cachedContents}. It carries the
+     * stable prefix (messages, system instruction and tools) that the server will
+     * keep behind a resource id; generation options stay on each request.
+     */
+    public NElement serializeCachedContent(List<NaruContextSegment> prefixSegments,
+                                           NaruModelConfig model, String ttl) {
+        List<NaruMessage> messages = new ArrayList<>();
+        List<NaruToolDefinition> tools = new ArrayList<>();
+        if (prefixSegments != null) {
+            for (NaruContextSegment segment : prefixSegments) {
+                if (segment.content() instanceof NaruSegmentContent.Messages m) {
+                    messages.addAll(m.messages());
+                } else if (segment.content() instanceof NaruSegmentContent.Tools t) {
+                    tools.addAll(t.tools());
+                }
+            }
+        }
+        NObjectElementBuilder body = NElement.ofObjectBuilder();
+        String modelName = model.model();
+        body.set("model", modelName != null && modelName.startsWith("models/")
+                ? modelName : "models/" + modelName);
+        List<NElement> systemParts = new ArrayList<>();
+        NArrayElementBuilder contents = NElement.ofArrayBuilder();
+        appendMessages(messages, systemParts, contents);
+        body.set("contents", contents.build());
+        if (!systemParts.isEmpty()) {
+            body.set("systemInstruction", systemInstruction(systemParts));
+        }
+        appendTools(tools, body);
+        if (ttl != null && !ttl.isBlank()) {
+            body.set("ttl", ttl);
+        }
+        return body.build();
+    }
+
+    private static String cachedResourceId(NaruCachePlanView plan, NaruModelRequest request) {
+        if (plan == null || plan.mode() != NaruCachingMode.EXPLICIT_RESOURCE
+                || request == null || request.cacheableContext() == null) {
+            return null;
+        }
+        String id = plan.cachedResourceId();
+        return id == null || id.isBlank() || plan.cachedPrefixSegmentCount() <= 0 ? null : id;
+    }
+
+    private static List<NaruMessage> messagesForRequest(NaruModelRequest request, NaruCachePlanView plan,
+                                                        boolean useResource) {
+        if (useResource) {
+            List<NaruMessage> out = new ArrayList<>();
+            List<NaruContextSegment> segments = request.cacheableContext().segments();
+            int from = Math.min(plan.cachedPrefixSegmentCount(), segments.size());
+            for (int i = from; i < segments.size(); i++) {
+                if (segments.get(i).content() instanceof NaruSegmentContent.Messages m) {
+                    out.addAll(m.messages());
+                }
+            }
+            return out;
+        }
+        return request.messages() == null ? List.of() : request.messages();
+    }
+
+    private static List<NaruToolDefinition> toolsForRequest(NaruModelRequest request, NaruCachePlanView plan,
+                                                            boolean useResource) {
+        if (useResource) {
+            List<NaruToolDefinition> out = new ArrayList<>();
+            List<NaruContextSegment> segments = request.cacheableContext().segments();
+            int from = Math.min(plan.cachedPrefixSegmentCount(), segments.size());
+            for (int i = from; i < segments.size(); i++) {
+                if (segments.get(i).content() instanceof NaruSegmentContent.Tools t) {
+                    out.addAll(t.tools());
+                }
+            }
+            return out;
+        }
+        return request.tools() == null ? List.of() : request.tools();
+    }
+
+    private static void appendMessages(List<NaruMessage> messages, List<NElement> systemParts,
+                                       NArrayElementBuilder contents) {
+        if (messages == null) {
+            return;
+        }
+        for (NaruMessage m : messages) {
+            if (m.getRole() == NaruRole.system) {
+                addTextPart(systemParts, m.getFilteredContent());
+                continue;
+            }
+            if (m.getRole() == NaruRole.tool) {
+                contents.add(functionResponse(m));
+                continue;
+            }
+            String role = m.getRole() == NaruRole.assistant ? "model" : "user";
+            NObjectElementBuilder content = NElement.ofObjectBuilder();
+            content.set("role", role);
+            List<NElement> parts = new ArrayList<>();
+            if (m.getContent() != null && !m.getFilteredContent().isEmpty()) {
+                addTextPart(parts, m.getFilteredContent());
+            }
+            if (m.getImages() != null) {
+                for (String img : m.getImages()) {
+                    NObjectElementBuilder inline = NElement.ofObjectBuilder();
+                    inline.set("inline_data", inlineData(img).build());
+                    parts.add(inline.build());
+                }
+            }
+            if (m.getToolCalls() != null) {
+                for (NaruToolCall tc : m.getToolCalls()) {
+                    NObjectElementBuilder call = NElement.ofObjectBuilder();
+                    call.set("name", tc.getName());
+                    call.set("args", NElement.of(tc.getArguments() != null
+                            ? tc.getArguments() : new LinkedHashMap<>()));
+                    NObjectElementBuilder fn = NElement.ofObjectBuilder();
+                    fn.set("functionCall", call.build());
+                    parts.add(fn.build());
+                }
+            }
+            if (parts.isEmpty()) {
+                // Gemini rejects a contents entry with no parts, and an empty
+                // assistant turn happens when a model call produced nothing
+                // usable. Send a single space rather than an invalid request.
+                addTextPart(parts, " ");
+            }
+            NArrayElementBuilder partArr = NElement.ofArrayBuilder();
+            for (NElement p : parts) {
+                partArr.add(p);
+            }
+            content.set("parts", partArr.build());
+            contents.add(content.build());
+        }
+    }
+
+    private static NElement systemInstruction(List<NElement> systemParts) {
+        NObjectElementBuilder instruction = NElement.ofObjectBuilder();
+        instruction.set("role", "system");
+        NArrayElementBuilder arr = NElement.ofArrayBuilder();
+        for (NElement p : systemParts) {
+            arr.add(p);
+        }
+        instruction.set("parts", arr.build());
+        return instruction.build();
+    }
+
+    private static void appendTools(List<NaruToolDefinition> tools, NObjectElementBuilder body) {
+        if (tools == null || tools.isEmpty()) {
+            return;
+        }
+        NArrayElementBuilder declarations = NElement.ofArrayBuilder();
+        for (NaruToolDefinition t : tools) {
+            if (t instanceof NaruToolDefinitionFunction) {
+                declarations.add(declaration((NaruToolDefinitionFunction) t));
+            }
+        }
+        NObjectElementBuilder toolObj = NElement.ofObjectBuilder();
+        toolObj.set("functionDeclarations", declarations.build());
+        NArrayElementBuilder toolArr = NElement.ofArrayBuilder();
+        toolArr.add(toolObj.build());
+        body.set("tools", toolArr.build());
     }
 
     /**

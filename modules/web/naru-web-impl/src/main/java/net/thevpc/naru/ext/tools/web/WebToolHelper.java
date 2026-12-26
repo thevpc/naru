@@ -5,6 +5,10 @@ import net.thevpc.naru.api.access.NaruAccessGuard;
 import net.thevpc.naru.api.access.NaruAction;
 import net.thevpc.naru.api.access.NaruResource;
 import net.thevpc.naru.api.task.NaruTask;
+import net.thevpc.nuts.elem.NArrayElement;
+import net.thevpc.nuts.elem.NElement;
+import net.thevpc.nuts.elem.NElementReader;
+import net.thevpc.nuts.elem.NObjectElement;
 import net.thevpc.nuts.net.NHttpClient;
 import net.thevpc.nuts.net.NHttpResponse;
 import net.thevpc.nuts.time.NDuration;
@@ -59,83 +63,81 @@ public class WebToolHelper {
         return extractTextFromDDGResponse(jsonContent);
     }
 
-    private static String extractTextFromDDGResponse(String json) {
-        // Since you prefer avoiding Jackson, here's a simple approach
-        // You could also use a lightweight JSON parser
+    /**
+     * Renders the relevant part of a DuckDuckGo Instant Answer JSON response.
+     * Uses the Nuts JSON parser so escaped quotes, unicode and nested topic
+     * groups are handled correctly; malformed input degrades to an empty answer
+     * instead of aborting the tool call.
+     */
+    static String extractTextFromDDGResponse(String json) {
+        if (NBlankable.isBlank(json)) {
+            return "";
+        }
+        NObjectElement root;
+        try {
+            NElement parsed = NElementReader.ofJson().read(json);
+            root = parsed == null ? null : parsed.asObject().orNull();
+        } catch (RuntimeException ex) {
+            return "";
+        }
+        if (root == null) {
+            return "";
+        }
 
         StringBuilder result = new StringBuilder();
-
-
-        //TODO replace with Nuts JSON PARSER
-
-        // Extract AbstractText field (main answer)
-        String abstractText = extractJsonField(json, "AbstractText");
+        String heading = root.getStringValue("Heading").orNull();
+        String abstractText = root.getStringValue("AbstractText").orNull();
+        if (heading != null && !heading.isEmpty()) {
+            result.append(heading).append("\n");
+        }
         if (abstractText != null && !abstractText.isEmpty()) {
             result.append(abstractText).append("\n\n");
         }
 
-        // Extract Heading
-        String heading = extractJsonField(json, "Heading");
-        if (heading != null && !heading.isEmpty()) {
-            result.insert(0, heading + "\n");
-        }
-
-        // Extract RelatedTopics
-        String relatedTopics = extractRelatedTopics(json);
+        String relatedTopics = extractRelatedTopics(root);
         if (!NBlankable.isBlank(relatedTopics)) {
             result.append("\nRelated:\n").append(relatedTopics);
         }
-
         return result.toString().trim();
     }
 
-    // Simple JSON field extractor (avoiding full JSON library)
-    private static String extractJsonField(String json, String fieldName) {
-        String pattern = "\"" + fieldName + "\":\"";
-        int start = json.indexOf(pattern);
-        if (start == -1) return null;
-
-        start += pattern.length();
-        int end = json.indexOf("\"", start);
-        if (end == -1) return null;
-
-        String value = json.substring(start, end);
-        // Unescape JSON strings
-        return value.replace("\\\"", "\"")
-                .replace("\\n", "\n")
-                .replace("\\\\", "\\");
+    private static String extractRelatedTopics(NObjectElement root) {
+        StringBuilder topics = new StringBuilder();
+        int[] count = {0};
+        NElement related = root.get("RelatedTopics").orNull();
+        collectTopics(related, topics, count);
+        return topics.toString();
     }
 
-    private static String extractRelatedTopics(String json) {
-        // Simplified extraction - you might want a proper JSON parser for complex structures
-        StringBuilder topics = new StringBuilder();
-        int pos = 0;
-        int count = 0;
-
-        while ((pos = json.indexOf("\"FirstURL\"", pos)) != -1 && count < 5) {
-            int urlStart = pos + 11; // length of "FirstURL":"
-            int urlEnd = json.indexOf("\"", urlStart);
-            if (urlEnd == -1) break;
-
-            String url = json.substring(urlStart, urlEnd);
-
-            // Find corresponding Text
-            int textPos = json.indexOf("\"Text\":\"", urlEnd);
-            if (textPos != -1) {
-                int textStart = textPos + 8;
-                int textEnd = json.indexOf("\"", textStart);
-                if (textEnd != -1) {
-                    String text = json.substring(textStart, textEnd)
-                            .replace("\\\"", "\"")
-                            .replace("\\n", " ");
-                    topics.append("- ").append(text).append("\n  ").append(url).append("\n");
-                    count++;
-                }
-            }
-            pos = urlEnd + 1;
+    private static void collectTopics(NElement element, StringBuilder topics, int[] count) {
+        if (element == null || count[0] >= 5) {
+            return;
         }
-
-        return topics.toString();
+        NArrayElement array = element.asArray().orNull();
+        if (array != null) {
+            for (NElement child : array.children()) {
+                if (count[0] >= 5) {
+                    return;
+                }
+                collectTopics(child, topics, count);
+            }
+            return;
+        }
+        NObjectElement topic = element.asObject().orNull();
+        if (topic == null) {
+            return;
+        }
+        String url = topic.getStringValue("FirstURL").orNull();
+        String text = topic.getStringValue("Text").orNull();
+        if (text != null && !text.isEmpty() && url != null && !url.isEmpty()) {
+            topics.append("- ").append(text).append("\n  ").append(url).append("\n");
+            count[0]++;
+            return;
+        }
+        NElement nested = topic.get("Topics").orNull();
+        if (nested != null) {
+            collectTopics(nested, topics, count);
+        }
     }
 //    public static String searchWeb(NaruTask task, String query) {
 //        if (query == null) {

@@ -40,10 +40,9 @@ so far, not a limit on what the runtime can host.
 - **Prompt and history controls** — Prompt construction supports task context, skills,
   model-specific formatting, and history compaction. Prompt-context caching is documented
   as an architecture feature.
-- **Backend turn API (early)** — An initial `NaruSessionHandle` API can accept inputs,
-  publish turn events, and hibernate sessions that are waiting for input. See the required
-  TODOs below for behaviors and acceptance tests still needed before relying on it in
-  production.
+- **Backend turn API** — `NaruSessionHandle` accepts concurrent/idempotent turns, publishes
+  ordered turn events, supports queue/INTERRUPT/disconnect semantics, and hibernates
+  sessions between turns through the pluggable store boundary.
 
 ### Project layout
 
@@ -179,20 +178,20 @@ nice-to-have list is broader product work.
 
 ### Required
 
-- [ ] **Complete the message-store contract.** Enforce append idempotency keys, creation
+- [x] **Complete the message-store contract.** Enforce append idempotency keys, creation
   range filters, immutable creation ordering, correct keyset cursors, and position-ordered
   history paging across the store API and its implementations. Keep old flat store methods
   compatible. The file-backed store is one adapter, not the reference contract.
-- [ ] **Finish turn concurrency semantics.** Implement `INTERRUPT`, define and persist
+- [x] **Finish turn concurrency semantics.** Implement `INTERRUPT`, define and persist
   original outcomes for idempotent retries, and complete queued-input and disconnect
   behavior.
-- [ ] **Finish resource lifecycle behavior.** Make restartable MCP resources reacquire
+- [x] **Finish resource lifecycle behavior.** Make restartable MCP resources reacquire
   lazily on wake and verify that live-resource pin declarations prevent unsafe
   hibernation.
-- [ ] **Add backend acceptance coverage.** Test hibernate/wake round trips, multiple
+- [x] **Add backend acceptance coverage.** Test hibernate/wake round trips, multiple
   waiting tasks, pinning, concurrent upserts/submits, event ordering and lag, capacity
   eviction, idempotency, and legacy-session loading.
-- [ ] **Prove checkpoint recovery.** Inject failures between checkpoint pieces and verify
+- [x] **Prove checkpoint recovery.** Inject failures between checkpoint pieces and verify
   that reloads remain valid, message references never dangle, and file-store compatibility
   is preserved.
 - [x] **Run the file-store tests in a writable test environment.** Test JVMs point
@@ -203,12 +202,15 @@ nice-to-have list is broader product work.
 ### Nice to have
 
 - [x] Add an embedding provider SPI (OpenAI-compatible, Ollama and native Gemini wires, batched inputs with dimension and usage).
-- [ ] Add a pgvector integration.
-- [ ] Add a first-party retrieval-augmented generation (RAG) pipeline.
+- [x] Add a pgvector integration.
+- [x] Add a first-party retrieval-augmented generation (RAG) pipeline.
 - [x] Surface detailed provider model-discovery errors in `/model list` (and `/model registered`).
-- [ ] Add end-to-end examples for application-owned stores and backend turn handling.
-- [ ] Review model capability metadata and tune per-model context limits as provider
+- [x] Add end-to-end examples for application-owned stores and backend turn handling.
+- [x] Review model capability metadata and tune per-model context limits as provider
   catalogs evolve.
+
+All TODO items are complete; the corresponding reports live under
+[`documentation/done/`](documentation/done/).
 
 ---
 

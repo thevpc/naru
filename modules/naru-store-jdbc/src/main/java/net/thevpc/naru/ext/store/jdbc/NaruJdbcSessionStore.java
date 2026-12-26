@@ -41,6 +41,7 @@ final class NaruJdbcSessionStore implements NaruSessionStore {
     private static String taskPrefix(NaruSessionScope scope, String uuid) { return base(scope, uuid) + "task/"; }
     private static String taskKey(NaruSessionScope scope, String uuid, long task) { return taskPrefix(scope, uuid) + task; }
     private static String msgPrefix(NaruSessionScope scope, String uuid, long task) { return taskKey(scope, uuid, task) + "/message/"; }
+    private static String metaKey(NaruSessionScope scope, String uuid, long task) { return taskKey(scope, uuid, task) + "/message-meta"; }
     private static NElement parse(String text) { return NElementReader.ofTson().read(text); }
     private static String format(NElement e) { return NElementWriter.ofTson().ntf(false).formatPlain(e); }
     private NOptional<NElement> get(String key) { return records.get(key); }
@@ -136,10 +137,38 @@ final class NaruJdbcSessionStore implements NaruSessionStore {
 
     @Override public void saveTask(String uuid, NaruSessionScope scope, NaruTaskState task) { saveTaskAndGetHistoryIds(uuid, scope, task); }
     @Override public void saveTaskSkeleton(String uuid, NaruSessionScope scope, NaruTaskState task) {
-        require(uuid, scope); records.transaction(s -> { NaruTaskState old = loadTask(uuid, scope, task.id()).orNull(); List<String> ids = old == null ? task.historyIds() : old.historyIds(); put(taskKey(scope, uuid, task.id()), withIds(task.skeleton(), ids)); return null; });
+        require(uuid, scope); records.transaction(s -> { NaruTaskState old = loadTask(uuid, scope, task.id()).orNull(); List<String> ids = task.historyIds().isEmpty() && old != null ? old.historyIds() : task.historyIds(); put(taskKey(scope, uuid, task.id()), withIds(task.skeleton(), ids)); return null; });
     }
     @Override public List<String> saveTaskAndGetHistoryIds(String uuid, NaruSessionScope scope, NaruTaskState task) {
         require(uuid, scope); return records.transaction(s -> { NaruHistorySave h = saveHistory(uuid, scope, task.id(), task.history()); put(taskKey(scope, uuid, task.id()), withIds(task.skeleton(), h.ids())); return h.ids(); });
+    }
+    @Override public NElement loadMessageStoreState(String uuid, NaruSessionScope scope, long taskId) {
+        return get(metaKey(scope, uuid, taskId)).orNull();
+    }
+    @Override public void saveMessageStoreState(String uuid, NaruSessionScope scope, long taskId, NElement state) {
+        if (state == null) delete(metaKey(scope, uuid, taskId)); else put(metaKey(scope, uuid, taskId), state);
+    }
+    @Override public List<String> appendHistory(String uuid, NaruSessionScope scope, long taskId, NElement skeleton,
+                                                List<String> storedIds, List<NaruMessage> appended) {
+        require(uuid, scope);
+        return records.transaction(s -> {
+            String p = msgPrefix(scope, uuid, taskId);
+            List<String> ids = new ArrayList<>(storedIds == null ? List.of() : storedIds);
+            long next = get(taskKey(scope, uuid, taskId) + "/next").map(e -> e.asLongValue().orElse(1L)).orElse(1L);
+            NaruMessageStoreState meta = NaruMessageStoreState.of(get(metaKey(scope, uuid, taskId)).orNull());
+            Instant now = Instant.now();
+            long nextSeq = meta.nextSequence(ids);
+            for (NaruMessage m : appended) {
+                String id = Long.toString(next++);
+                put(p + id, m.toElement());
+                ids.add(id);
+                meta.recordCreated(id, now, nextSeq++);
+            }
+            put(taskKey(scope, uuid, taskId) + "/next", NElement.ofNumber(next));
+            put(metaKey(scope, uuid, taskId), meta.toElement());
+            put(taskKey(scope, uuid, taskId), withIds(skeleton, ids));
+            return ids;
+        });
     }
     private static NElement withIds(NElement skeleton, List<String> ids) {
         NObjectElementBuilder b = NObjectElementBuilder.of(); for (NElement child : skeleton.asObject().get().children()) if (child.isNamedPair()) b.add(child.asPair().get());
@@ -163,31 +192,42 @@ final class NaruJdbcSessionStore implements NaruSessionStore {
                                                    NaruMessageQuery query) {
         NElement task = get(taskKey(scope, uuid, taskId)).orNull();
         if (task == null) return new NaruMessagePage(List.of(), null, null, false);
-        List<String> messageIds = ids(task);
-        messageIds.sort(Comparator.comparingLong(NaruJdbcSessionStore::messageSequence));
-        if (query.direction() == NaruMessageQueryDirection.BACKWARD) Collections.reverse(messageIds);
-        long cursor = query.cursor() == null ? Long.MIN_VALUE : messageSequence(query.cursor());
+        List<String> ids = ids(task);
+        NaruMessageStoreState meta = NaruMessageStoreState.of(get(metaKey(scope, uuid, taskId)).orNull());
+        boolean backward = query.direction() == NaruMessageQueryDirection.BACKWARD;
+        int step = backward ? -1 : 1;
+        int startIndex = backward ? ids.size() - 1 : 0;
+        int cursorIndex = -1;
+        if (query.cursor() != null) {
+            cursorIndex = ids.indexOf(query.cursor());
+            if (cursorIndex >= 0) startIndex = cursorIndex + step;
+        }
+        long fallbackSeq = query.cursor() == null ? Long.MIN_VALUE : meta.sequenceFor(query.cursor());
         List<NaruStoredMessage> selected = new ArrayList<>();
         boolean more = false;
         String prefix = msgPrefix(scope, uuid, taskId);
-        for (String id : messageIds) {
-            long sequence = messageSequence(id);
-            if (query.cursor() != null && (query.direction() == NaruMessageQueryDirection.FORWARD
-                    ? sequence <= cursor : sequence >= cursor)) continue;
+        for (int i = startIndex; i >= 0 && i < ids.size(); i += step) {
+            String id = ids.get(i);
+            long sequence = meta.sequenceFor(id);
+            if (query.cursor() != null && cursorIndex < 0) {
+                if (!backward ? sequence <= fallbackSeq : sequence >= fallbackSeq) continue;
+            }
             NElement element = get(prefix + id).orNull();
             if (element == null) continue;
             NaruMessage message = NaruMessage.of(element);
-            if (message == null || (!query.roles().isEmpty() && !query.roles().contains(message.getRole()))) continue;
+            if (message == null) continue;
+            if (!query.roles().isEmpty() && !query.roles().contains(message.getRole())) continue;
+            Instant createdAt = meta.createdAt(id);
+            if (!query.acceptsInstant(createdAt)) continue;
             if (selected.size() == query.limit()) { more = true; break; }
-            selected.add(new NaruStoredMessage(id, sequence, message));
+            selected.add(new NaruStoredMessage(id, sequence, message, createdAt));
         }
-        String next = selected.isEmpty() ? null : selected.get(selected.size() - 1).id();
+        String next = more && !selected.isEmpty() ? selected.get(selected.size() - 1).id() : null;
         String previous = selected.isEmpty() ? null : selected.get(0).id();
         return new NaruMessagePage(selected, next, previous, more);
     }
     private static long messageSequence(String id) {
-        try { return Long.parseLong(id); }
-        catch (RuntimeException ignored) { return id.hashCode() & 0x7fffffffL; }
+        return NaruMessageStoreState.defaultSequence(id);
     }
     @Override public List<Long> taskIds(String uuid, NaruSessionScope scope) {
         TreeSet<Long> out = new TreeSet<>(); String p = taskPrefix(scope, uuid);
@@ -200,19 +240,25 @@ final class NaruJdbcSessionStore implements NaruSessionStore {
     @Override public NaruHistorySave saveHistory(String uuid, NaruSessionScope scope, long taskId, List<NaruMessage> messages) {
         require(uuid, scope); return records.transaction(s -> {
             String p = msgPrefix(scope, uuid, taskId); List<String> oldIds = get(taskKey(scope, uuid, taskId)).map(this::ids).orElse(List.of());
+            NaruMessageStoreState meta = NaruMessageStoreState.of(get(metaKey(scope, uuid, taskId)).orNull());
             Map<String, Deque<String>> reusable = new HashMap<>();
             for (String id : oldIds) { NElement e = get(p + id).orNull(); if (e != null) reusable.computeIfAbsent(format(e), x -> new ArrayDeque<>()).add(id); }
             long next = get(taskKey(scope, uuid, taskId) + "/next").map(e -> e.asLongValue().orElse(1L)).orElse(1L);
             List<String> fresh = new ArrayList<>(); int created = 0, reused = 0;
+            Instant now = Instant.now();
+            long nextSeq = meta.nextSequence(oldIds);
             for (NaruMessage m : messages) { NElement e = m.toElement(); Deque<String> q = reusable.get(format(e)); String id;
                 if (q != null && !q.isEmpty()) { id = q.removeFirst(); reused++; }
-                else { id = Long.toString(next++); put(p + id, e); created++; }
+                else { id = Long.toString(next++); put(p + id, e); created++; meta.recordCreated(id, now, nextSeq++); }
                 fresh.add(id);
             }
             put(taskKey(scope, uuid, taskId) + "/next", NElement.ofNumber(next));
+            Set<String> keep = new HashSet<>(fresh);
+            for (String old : oldIds) if (!keep.contains(old)) meta.remove(old);
+            put(metaKey(scope, uuid, taskId), meta.toElement());
             NElement task = get(taskKey(scope, uuid, taskId)).orNull();
             if (task != null) put(taskKey(scope, uuid, taskId), withIds(NaruTaskState.withoutHistory(task), fresh));
-            Set<String> keep = new HashSet<>(fresh); int removed = 0;
+            int removed = 0;
             for (String id : oldIds) if (!keep.contains(id)) { if (delete(p + id)) removed++; }
             return new NaruHistorySave(taskId, created, reused, removed, fresh);
         });

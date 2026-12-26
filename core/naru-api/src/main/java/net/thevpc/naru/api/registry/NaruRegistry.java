@@ -21,6 +21,14 @@ public interface NaruRegistry {
     /** Active toolsets, for lifecycle and hibernation coordination. */
     default List<NaruToolset> toolsets() { return List.of(); }
     default void openToolsets() { }
+
+    /**
+     * Reopens toolsets after a session activation resumes from the store. Restartable toolsets
+     * with cached metadata stay suspended and reconnect lazily on first tool lookup; pinned
+     * toolsets open normally. Defaults to {@link #openToolsets()}.
+     */
+    default void resumeToolsets() { openToolsets(); }
+
     default void closeToolsets() { }
 
     Map<String, NaruDirective> directives();

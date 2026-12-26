@@ -7,9 +7,11 @@ import net.thevpc.naru.api.store.*;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.io.NPath;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.Set;
 import java.time.Instant;
 import java.util.List;
 
@@ -77,6 +79,52 @@ class NaruJdbcDataStoreTest {
         assertEquals("request", store.audit("s-1", NaruSessionScope.PRIVATE).read(1, null).getFirst().requestBody().asStringValue().get());
         assertEquals("s-1", store.findUuid("one").get());
         assertEquals(version.seq(), store.versions("s-1", NaruSessionScope.PRIVATE).head().get().seq());
+    }
+
+    @Test
+    void jdbcMessageStoreEnforcesIdempotencyRangesAndPositionPaging() throws Exception {
+        Nuts.require();
+        String url = "jdbc:h2:mem:message_" + System.nanoTime() + ";DB_CLOSE_DELAY=-1";
+        NaruStoreConfig config = new NaruStoreConfig(NPath.of("/tmp/naru-jdbc-msg"), NPath.of("/tmp/naru-jdbc-msg/.naru"),
+                NaruSessionScope.PRIVATE, Map.of("naru.jdbc.url", url));
+        NaruSessionStoreFactory factory = new NaruJdbcSessionStoreFactory();
+        NaruSessionStore store = factory.open(config).get();
+        store.create(new NaruSessionData().uuid("s-msg").name("messages"), NaruSessionScope.PRIVATE);
+        NaruMessageStore messages = store.tasks("s-msg", NaruSessionScope.PRIVATE).messages(3);
+
+        NaruStoredMessage first = messages.append(NaruMessage.user("A"), "k-A");
+        Assertions.assertEquals(first.id(), messages.append(NaruMessage.user("A"), "k-A").id());
+        Assertions.assertEquals(1, store.loadHistory("s-msg", NaruSessionScope.PRIVATE, 3).size());
+        Thread.sleep(3);
+        Instant split = Instant.now();
+        Thread.sleep(3);
+        NaruStoredMessage second = messages.append(NaruMessage.user("B"), "k-B");
+        Assertions.assertTrue(first.createdAt().isBefore(split));
+        Assertions.assertFalse(second.createdAt().isBefore(split));
+        NaruMessagePage late = messages.query(new NaruMessageQuery(null,
+                NaruMessageQueryDirection.FORWARD, 10, Set.of(), split, null));
+        Assertions.assertEquals(List.of("B"), late.items().stream().map(x -> x.message().getFilteredContent()).toList());
+
+        NaruStoredMessage inserted = messages.insertAfter(first.id(), NaruMessage.user("C"), "k-C");
+        Assertions.assertEquals(inserted.id(), messages.insertAfter(first.id(), NaruMessage.user("C"), "k-C").id());
+        Assertions.assertEquals(3, store.loadHistory("s-msg", NaruSessionScope.PRIVATE, 3).size());
+        // position order is A, C, B; the new message keeps the newest creation sequence
+        NaruMessagePage page = messages.query(NaruMessageQuery.first(2));
+        Assertions.assertEquals(List.of("A", "C"), page.items().stream().map(x -> x.message().getFilteredContent()).toList());
+        Assertions.assertTrue(page.hasMore());
+        NaruMessagePage page2 = messages.query(new NaruMessageQuery(page.nextCursor(),
+                NaruMessageQueryDirection.FORWARD, 2, Set.of(), null, null));
+        Assertions.assertEquals(List.of("B"), page2.items().stream().map(x -> x.message().getFilteredContent()).toList());
+        Assertions.assertFalse(page2.hasMore());
+        Assertions.assertNull(page2.nextCursor());
+        Assertions.assertTrue(inserted.creationSequence() > second.creationSequence());
+
+        // a fresh store over the same H2 database still knows the key binding and timestamp
+        NaruSessionStore reopened = factory.open(config).get();
+        NaruMessageStore reopenedMessages = reopened.tasks("s-msg", NaruSessionScope.PRIVATE).messages(3);
+        Assertions.assertEquals(first.id(), reopenedMessages.append(NaruMessage.user("A"), "k-A").id());
+        Assertions.assertEquals(3, reopenedMessages.query(NaruMessageQuery.first(10)).items().size());
+        reopened.close();
     }
 
     @Test

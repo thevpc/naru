@@ -166,6 +166,10 @@ class NaruBudgetServiceImpl implements NaruBudgetService {
         Map<String, NaruBudgetCap> all = caps();
         if (all.isEmpty()) return List.of();
         Map<String, String> callLabels = new LinkedHashMap<>();
+        if (task != null && task.labels() != null) {
+            // user labels first: built-in identity dimensions below always win
+            callLabels.putAll(task.labels());
+        }
         if (session != null) {
             callLabels.put("session", session.uuid());
             if (session.user() != null && session.user().id() != null) {
@@ -175,7 +179,10 @@ class NaruBudgetServiceImpl implements NaruBudgetService {
         if (task != null) {
             callLabels.put("task-id", String.valueOf(task.id()));
             if (task.name() != null) callLabels.put("task-name", task.name());
-            if (task.labels() != null) callLabels.putAll(task.labels());
+            net.thevpc.naru.api.routine.NaruTaskFrame frame = task.peekFrame();
+            if (frame != null && frame.runningRoutine() != null && !frame.runningRoutine().isBlank()) {
+                callLabels.put("routine", frame.runningRoutine().trim());
+            }
             if (task.model() != null) {
                 if (task.model().provider() != null) callLabels.put("provider", task.model().provider());
                 if (task.model().model() != null) callLabels.put("model", task.model().model());

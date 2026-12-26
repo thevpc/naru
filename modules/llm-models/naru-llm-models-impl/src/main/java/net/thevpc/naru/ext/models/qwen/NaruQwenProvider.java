@@ -59,11 +59,12 @@ public class NaruQwenProvider extends AbstractOpenAICompatProvider {
         boolean tools = true;
         boolean thinking = modelName.contains("plus") || modelName.contains("max") || modelName.contains("turbo"); // heuristic
         boolean embedding = false;
-        long contextLength = 32768L; // 32K default
+        long contextLength = 131072L; // 128K for the current commercial Qwen lines
         if (modelName.contains("longcontext")) {
-            contextLength = 131072L; // 128K for longcontext variants
+            contextLength = 1048576L; // 1M for the long-context DashScope line
+        } else if (modelName.contains("turbo")) {
+            contextLength = 1048576L; // qwen-turbo is the 1M-context tier
         }
-        // TODO: adjust per model as needed
         return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength,
                 NaruCachingMode.AUTOMATIC_PREFIX);
     }

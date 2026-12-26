@@ -129,6 +129,18 @@ public class NaruActorThreadingTest {
     }
 
     @Test
+    public void readlineStatementsBelongToTheUserEvenInsideAnAgentTask() {
+        NaruSession s = session();
+        NaruActor agent = NaruActor.agent("reviewer", s.user());
+        NaruTask task = s.newTask(NaruTaskSpec.of().actor(agent));
+        net.thevpc.naru.impl.engine.stmt.NaruReadlineStmt readline =
+                new net.thevpc.naru.impl.engine.stmt.NaruReadlineStmt();
+        readline.exec(task);
+        assertEquals(s.userActor(), readline.creatorActor(),
+                "typing at the prompt is the human user acting, not the agent the task runs as");
+    }
+
+    @Test
     public void builderUserActorReachesTheSession() {
         NaruActor owner = NaruActor.user(NaruPrincipal.user("carol").withGroup("devs"));
         NPath dir = NPath.ofTempFolder("naru-actor-builder-" + System.nanoTime());

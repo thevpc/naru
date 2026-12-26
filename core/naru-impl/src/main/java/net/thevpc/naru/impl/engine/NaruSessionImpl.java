@@ -92,6 +92,8 @@ public class NaruSessionImpl implements NaruSession, NToElement {
     // Add to NaruSessionImpl fields:
     //use NOptional because ConcurrentHashMap cannot support null
     private final Map<String, NOptional<NElement>> env = new ConcurrentHashMap<>();
+    /** Original outcomes of idempotent turns, persisted in session metadata. */
+    private final Map<String, NaruTurnResult> turnOutcomes = new ConcurrentHashMap<>();
     private final AtomicLong maxTaskId = new AtomicLong(0);
     private long foregroundTaskId;
     private final Map<Long, NaruTask> tasks = new ConcurrentHashMap<>();
@@ -1270,6 +1272,17 @@ public class NaruSessionImpl implements NaruSession, NToElement {
         this.workingDir = data.workingDir() == null ? workingDir : NPath.of(data.workingDir());
         this.projectId = data.projectId();
         this.userName = data.user();
+        this.turnOutcomes.clear();
+        NElement outcomesElement = data.turnOutcomes();
+        if (outcomesElement != null && outcomesElement.isAnyObject()) {
+            for (var pair : outcomesElement.asObject().get().namedPairs()) {
+                String key = pair.key().asStringValue().orNull();
+                NaruTurnResult result = decodeTurnOutcome(pair.value());
+                if (key != null && result != null) {
+                    this.turnOutcomes.put(key, result);
+                }
+            }
+        }
         env.clear();
         for (Map.Entry<String, NElement> e : data.env().entrySet()) {
             env.put(e.getKey(), NOptional.ofNullable(e.getValue()));
@@ -1654,6 +1667,7 @@ public class NaruSessionImpl implements NaruSession, NToElement {
                 .projectId(projectId)
                 .user(userName)
                 .version(storeVersion)
+                .turnOutcomes(encodeTurnOutcomes(turnOutcomes))
                 .env(values);
     }
 
@@ -2516,6 +2530,72 @@ public class NaruSessionImpl implements NaruSession, NToElement {
         return store;
     }
 
+    /** Record the original outcome of an idempotent turn (persisted with session metadata). */
+    public void recordTurnOutcome(String key, NaruTurnResult result) {
+        if (key == null || result == null) return;
+        turnOutcomes.put(key, result);
+    }
+
+    /** The original outcome previously recorded for an input key, or null. */
+    public NaruTurnResult turnOutcome(String key) {
+        return key == null ? null : turnOutcomes.get(key);
+    }
+
+    private static NElement encodeTurnOutcomes(Map<String, NaruTurnResult> outcomes) {
+        if (outcomes == null || outcomes.isEmpty()) return null;
+        NObjectElementBuilder root = NObjectElementBuilder.of();
+        for (Map.Entry<String, NaruTurnResult> e : outcomes.entrySet()) {
+            root.set(e.getKey(), encodeTurnOutcome(e.getValue()));
+        }
+        return root.build();
+    }
+
+    private static NElement encodeTurnOutcome(NaruTurnResult result) {
+        NObjectElementBuilder o = NObjectElementBuilder.of()
+                .set("status", result.status() == null ? NaruTurnStatus.FAILED.name() : result.status().name())
+                .set("lagged", result.lagged());
+        NArrayElementBuilder pending = NElement.ofArrayBuilder();
+        for (NaruPendingInput p : result.pendingInputs()) {
+            pending.add(p.toElement());
+        }
+        o.set("pendingInputs", pending.build());
+        if (result.failure() != null) {
+            Throwable f = result.failure();
+            o.set("failureType", f.getClass().getName());
+            o.set("failureMessage", f.getMessage() == null ? String.valueOf(f) : f.getMessage());
+        }
+        return o.build();
+    }
+
+    private static NaruTurnResult decodeTurnOutcome(NElement element) {
+        if (element == null || !element.isAnyObject()) return null;
+        NObjectElement o = element.asObject().get();
+        String statusName = o.getStringValue("status").orNull();
+        NaruTurnStatus status;
+        try {
+            status = statusName == null ? NaruTurnStatus.FAILED : NaruTurnStatus.valueOf(statusName);
+        } catch (RuntimeException e) {
+            status = NaruTurnStatus.FAILED;
+        }
+        boolean lagged = o.getBooleanValue("lagged").orElse(false);
+        List<NaruPendingInput> pending = new ArrayList<>();
+        NElement pArr = o.get("pendingInputs").orNull();
+        if (pArr != null && pArr.isAnyArray()) {
+            for (NElement item : pArr.asArray().get()) {
+                NaruPendingInput p = NaruPendingInput.of(item).orNull();
+                if (p != null) pending.add(p);
+            }
+        }
+        Throwable failure = null;
+        String msg = o.getStringValue("failureMessage").orNull();
+        if (msg != null || status == NaruTurnStatus.FAILED) {
+            String type = o.getStringValue("failureType").orNull();
+            failure = new RuntimeException((type == null || type.isBlank() ? "turn failed" : type)
+                    + (msg == null ? "" : ": " + msg));
+        }
+        return new NaruTurnResult(status, pending, lagged, failure);
+    }
+
     /** Message store for a task handle; scope is resolved each time in case visibility moved. */
     public net.thevpc.naru.api.store.NaruMessageStore taskMessages(long taskId) {
         NaruSessionScope scope = store.scopeOf(uuid()).orElseGet(this::scopeForNewState);
@@ -2666,16 +2746,25 @@ public class NaruSessionImpl implements NaruSession, NToElement {
         // headless. Opening it before the scheduler means input can be accepted from the
         // moment the first task starts asking.
         interaction.open(this);
-        registry.openToolsets();
         if (resumedFromStore) {
             for (NaruToolset toolset : registry.toolsets()) toolset.onResume(this);
-            for (NaruTool tool : registry.tools().values()) tool.onResume(this);
+            // Restartable toolsets stay suspended until a tool is looked up; pinned ones open now.
+            // Avoid calling registry.tools() here for onResume on tools because that lookup would
+            // eagerly open the lazy toolsets we are deliberately keeping asleep.
+            for (NaruToolset toolset : registry.toolsets()) {
+                if (toolset.hibernationPolicy() != NaruHibernationPolicy.RESTARTABLE) {
+                    for (NaruTool tool : toolset.tools()) tool.onResume(this);
+                }
+            }
+            registry.resumeToolsets();
             // The persisted task skeleton restores BLOCKED_ON_INPUT tasks and their request
             // objects, but the previous interaction host is gone. Re-publish those requests
             // to the new host so a resumed desktop session can accept input immediately.
             for (NaruInputRequest request : pendingInputRequests.values()) {
                 interaction.requestInput(request);
             }
+        } else {
+            registry.openToolsets();
         }
 
         notifySessionStart();

@@ -129,7 +129,7 @@ gets sent.
 | `NONE` | nothing to do | Ollama |
 | `AUTOMATIC_PREFIX` | server caches a repeated prefix on its own; NARU only reports usage | Groq, Cerebras, Mistral, xAI, GitHub Models, OpenRouter, Colibri, Gemini (OpenAI-compat route) |
 | `EXPLICIT_INLINE` | NARU places `cache_control` breakpoints | Anthropic, registrations with `protocol=anthropic` |
-| `EXPLICIT_RESOURCE` | cache lives in a separate server-side resource | native Gemini (`protocol=gemini`) — wire protocol only, see gaps |
+| `EXPLICIT_RESOURCE` | cache lives in a separate server-side resource | native Gemini (`protocol=gemini`) |
 
 An unrecognised configured mode resolves to `NONE` rather than a guess. Guessing
 could send a request shape the user's server rejects.
@@ -205,27 +205,45 @@ is complete and fixture-tested — `systemInstruction` instead of a system role,
 the path (`models/{model}:generateContent`), which is why
 `NaruModelProtocolBase` grew an overridable `chatPath(task, env)`.
 
-## Known gaps
+## Native Gemini `CachedContent` lifecycle
 
-- **The `CachedContent` resource lifecycle is not implemented.** The native
-  Gemini wire protocol exists and is tested, and `NaruCacheBaseline` carries the
-  resource id, expiry and usability logic (also tested), but nothing creates,
-  refreshes or deletes a real `CachedContent` resource, and `EXPLICIT_RESOURCE`
-  is not yet selected by any provider. Until that lands, Gemini behaves as
-  `AUTOMATIC_PREFIX`.
-- **No history-edit events.** Invalidation is computed by re-diffing the segment
-  chain on every call, which is correct but does O(segments) of hashing per turn.
-  An explicit event would let it skip untouched prefixes.
-- **Cache ratios now surface in `/budget`.** The counters are tracked
+For `protocol=gemini`, `NaruModelProtocolGeminiNative` owns the server-side
+resource lifecycle before each request through `prepareCacheState`:
+
+- The stable prefix is the segments up to the last cacheable breakpoint (tools,
+  system instruction and completed turns). When no reusable resource exists, the
+  protocol creates one with `POST /v1beta/cachedContents` (TTL default 1h,
+  overridable with the `cacheTtl` parameter), stores its `name` and server
+  `expireTime` in `NaruCacheBaseline`, and serialises only the volatile suffix
+  with `"cachedContent": "<id>"` (the serialized prefix content is omitted).
+- A usable resource whose stored prefix keys still match the current stable
+  prefix is reused unchanged.
+- If the prefix diverges, grows, or the resource is inside the safety margin of
+  its expiry, the old resource is deleted with `DELETE /v1beta/cachedContents/...`
+  and a fresh one is created.
+- Any create/delete/transport failure degrades to an ordinary uncached request
+  with the full conversation; no stale resource id is persisted.
+- The protocol's `commitCacheState` keeps the baseline keys scoped to what the
+  resource actually holds instead of overwriting them with the full request
+  chain.
+
+Covered end-to-end against a local HTTP server by
+`NaruGeminiCachedContentHttpTest` (create, reuse, replace, expiry, create
+failure fallback).
+
+## Operational notes
+
+- **History invalidation** is computed by re-diffing the segment hash chain on
+  every call. This is correct for appends, deletions and mid-history edits; a
+  future history-edit event could skip hashing untouched prefixes as an
+  optimisation.
+- **Cache ratios surface in `/budget`.** The counters are tracked
   (`NaruModelBudgetStats.cacheHitRatio()` / `cacheRatioPartial()`) and the
   `/budget` report prints a `cache-hit` figure per row: a percentage when the
   providers in the group reported cache data, `n/a` when none did, and a
   `partial` marker when only some did. The ratio is computed over only the calls
   that reported cache tokens, so a provider that reports nothing does not dilute
-  it. (This replaces the earlier `/stats`-only gap and the retired `/stats`
-  command.)
-- **Metering had a pre-existing bug**, fixed in the same change:
-  `NaruMeteringServiceImpl.accumulate` assigned instead of added, so a model that
-  had served ten calls reported the token counts of the tenth alone. This is
-  invisible in a single-call test, which is why it survived; the regression test
-  deliberately uses three.
+  it.
+- **Metering accumulation** adds each call (the earlier
+  `NaruMeteringServiceImpl.accumulate` assign-instead-of-add bug remains covered
+  by a regression test using three calls).

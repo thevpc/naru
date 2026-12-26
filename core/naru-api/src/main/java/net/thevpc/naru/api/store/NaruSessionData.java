@@ -30,6 +30,7 @@ public class NaruSessionData implements NToElement {
     private String projectId;
     private String user;
     private long version;
+    private NElement turnOutcomes;
     private final Map<String, NElement> env = new LinkedHashMap<>();
 
     public NaruSessionData() {
@@ -52,6 +53,7 @@ public class NaruSessionData implements NToElement {
         d.projectId = blankToNull(o.getStringValue("projectId").orNull());
         d.user = blankToNull(o.getStringValue("user").orNull());
         d.version = o.getLongValue("version").orElse(0L);
+        d.turnOutcomes = o.get("turnOutcomes").orNull();
         NElement e = o.get("env").orNull();
         if (e != null && e.isAnyObject()) {
             for (NElement child : e.asObject().get().children()) {
@@ -174,6 +176,20 @@ public class NaruSessionData implements NToElement {
         return this;
     }
 
+    /**
+     * Durable outcomes of idempotently submitted turns, keyed by input idempotency key.
+     * Opaque to stores; owned by the handle engine so a retried turn returns its original
+     * outcome even after hibernation or a process restart.
+     */
+    public NElement turnOutcomes() {
+        return turnOutcomes;
+    }
+
+    public NaruSessionData turnOutcomes(NElement turnOutcomes) {
+        this.turnOutcomes = turnOutcomes;
+        return this;
+    }
+
     public Map<String, NElement> env() {
         return env;
     }
@@ -209,6 +225,9 @@ public class NaruSessionData implements NToElement {
             o.set("user", user);
         }
         o.set("version", version);
+        if (turnOutcomes != null) {
+            o.set("turnOutcomes", turnOutcomes);
+        }
         NObjectElementBuilder envBuilder = NObjectElementBuilder.of();
         for (Map.Entry<String, NElement> e : env.entrySet()) {
             envBuilder.add(e.getKey(), NElement.of(e.getValue()));

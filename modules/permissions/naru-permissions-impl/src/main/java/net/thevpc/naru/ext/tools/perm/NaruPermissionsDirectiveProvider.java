@@ -15,6 +15,7 @@ import net.thevpc.naru.api.registry.NaruDirectiveCallContext;
 import net.thevpc.naru.api.registry.NaruDirectiveProviderBase;
 import net.thevpc.naru.api.routine.NaruStmtResult;
 import net.thevpc.nuts.cmdline.NCmdLine;
+import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NListContainerElement;
 import net.thevpc.nuts.text.NMsg;
@@ -178,7 +179,73 @@ public class NaruPermissionsDirectiveProvider extends NaruDirectiveProviderBase 
                     return check0(context, parse(cmdLine), true);
                 }
             });
+            register(new AbstractSubCommand("doctor", NText.ofPlain("diagnose policy coverage and recent denials")) {
+                @Override
+                public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                    return doctor(context);
+                }
+            });
         }
+    }
+
+    private static NaruStmtResult doctor(NaruDirectiveBase.SubCommandContext context) {
+        net.thevpc.naru.api.agent.NaruSession session = context.task().session();
+        NaruAccessPolicy policy = session.accessPolicy();
+        NaruPermissionsExtension ext = session.registry()
+                .extension(NaruPermissionsExtension.NAME, NaruPermissionsExtension.class).orNull();
+        List<NaruPermissionRule> rules = policy.rules();
+        Map<String, Integer> bySource = new java.util.TreeMap<>();
+        java.util.Set<String> covered = new java.util.LinkedHashSet<>();
+        for (NaruPermissionRule r : rules) {
+            bySource.merge(String.valueOf(r.source()), 1, Integer::sum);
+            if (r.resourceType() != null) {
+                covered.add(r.resourceType().id());
+            }
+        }
+        List<String> knownDomains = List.of("file", "dir", "url", "host", "tool", "directive", "model",
+                "mcp-tool", "shell", "process", "env", "task", "session", "skill", "budget");
+        List<String> unconfigured = new ArrayList<>();
+        for (String domain : knownDomains) {
+            if (!covered.contains(domain)) {
+                unconfigured.add(domain);
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("permissions doctor\n");
+        sb.append("  extension: ").append(ext != null ? "installed" : "not installed").append('\n');
+        sb.append("  default effect: ").append(policy.defaultEffect().name().toLowerCase()).append('\n');
+        sb.append("  builtins: ")
+                .append(NaruPermissionsExtension.isBuiltinsEnabled(session) ? "enabled" : "disabled").append('\n');
+        sb.append("  rules: ").append(rules.size()).append(bySource.isEmpty() ? "" : " " + bySource).append('\n');
+        NaruPermissionsRuleStore store = ext == null ? null : ext.store();
+        if (store != null) {
+            NPath file = store.projectFile();
+            if (file != null) {
+                sb.append("  project file: ").append(file)
+                        .append(file.isRegularFile() ? " (present)" : " (missing)").append('\n');
+            }
+        }
+        sb.append("  configured domains: ").append(covered).append('\n');
+        sb.append("  unconfigured domains: ")
+                .append(unconfigured.isEmpty() ? "(none)" : String.join(", ", unconfigured)).append('\n');
+        List<NaruPermissionsExtension.DenialAudit> denials = ext == null
+                ? List.of() : ext.recentDenials();
+        sb.append("  recent denials: ").append(denials.size()).append('\n');
+        int from = Math.max(0, denials.size() - 10);
+        for (int i = from; i < denials.size(); i++) {
+            NaruPermissionsExtension.DenialAudit d = denials.get(i);
+            sb.append("    ").append(d.actor()).append(' ').append(d.action()).append(' ')
+                    .append(d.resourceType()).append(' ').append(d.locator())
+                    .append(" [").append(d.effect())
+                    .append(d.ruleId() == null ? "" : " rule=" + d.ruleId()).append(']');
+            if (!NBlankable.isBlank(d.reason())) {
+                sb.append(" -- ").append(d.reason());
+            }
+            sb.append('\n');
+        }
+        context.outln(sb.toString().trim());
+        return NaruStmtResult.ofSuccess(NElement.of(sb.toString()));
     }
 
     // ── shared parsing and evaluation ─────────────────────────────────────────

@@ -45,7 +45,7 @@ public interface NaruMessageStore {
             if (more || exhausted) break;
             cursor = page.nextCursor();
         }
-        String next = matches.isEmpty() ? null : matches.get(matches.size() - 1).id();
+        String next = more && !matches.isEmpty() ? matches.get(matches.size() - 1).id() : null;
         String previous = matches.isEmpty() ? null : matches.get(0).id();
         return new NaruMessagePage(matches, next, previous, more);
     }

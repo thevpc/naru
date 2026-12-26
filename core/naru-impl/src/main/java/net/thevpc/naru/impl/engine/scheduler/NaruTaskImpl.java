@@ -122,7 +122,7 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
     private long version;
     private String terminationReason;
     private final List<NElement> lifecycleLog = new ArrayList<>();
-    private NaruTaskStatus status = NaruTaskStatus.READY;
+    private volatile NaruTaskStatus status = NaruTaskStatus.READY;
     /**
      * multi line REPL buffer
      */
@@ -2506,11 +2506,11 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
             // if interactive mode and no stmts to run, inject readline
             if (!frames.isEmpty()) {
                 if (frames.peek().todo.isEmpty() && NBlankable.isBlank(frames.peek().runningRoutine())) {
-                    new NaruReadlineStmt().injected(true).exec(this);
+                    new NaruReadlineStmt().injected(true).creatorActor(session.userActor()).exec(this);
                     return;
                 }
             } else {
-                new NaruReadlineStmt().injected(true).exec(this);
+                new NaruReadlineStmt().injected(true).creatorActor(session.userActor()).exec(this);
                 return;
             }
         }
@@ -2518,7 +2518,7 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         NaruStatement op = this.nextStatement().orNull();
         if (op == null) {
             if (taskMode() == NaruTaskMode.INTERACTIVE) {
-                new NaruReadlineStmt().injected(true).exec(this);
+                new NaruReadlineStmt().injected(true).creatorActor(session.userActor()).exec(this);
             } else {
                 status(NaruTaskStatus.DONE);
             }
@@ -3157,6 +3157,20 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         if (modelKey != null && !session().registry().isModelAllowed(modelKey.key(), this)) {
             throw new NaruModelDeniedException(modelKey.key());
         }
+        if (modelKey != null) {
+            NaruResource resource = NaruResource.model(modelKey.provider(), modelKey.model());
+            NaruAccessDecision access = NaruAccessGuard.check(this, resource, NaruAction.CALL);
+            if (!access.allowed()) {
+                boolean approved = access.requiresApproval()
+                        && NaruAccessGuard.consumeApproval(this, resource, NaruAction.CALL);
+                if (!approved) {
+                    if (access.requiresApproval()) {
+                        NaruAccessGuard.requestApproval(this, resource, NaruAction.CALL, access);
+                    }
+                    throw new net.thevpc.naru.api.access.NaruAccessDeniedException(access);
+                }
+            }
+        }
         NChronometer chronometer = NChronometer.of();
         NaruModelProtocol protocol = session().registry().protocol(modelKey, session()).get();
         // Refuse a tail no model can continue from before the transport is touched: a
@@ -3504,12 +3518,32 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
 
     @Override
     public NaruTask sleep(NDuration duration) {
-        //TODO
-        //should be bloking based
-        try {
-            Thread.sleep(duration.toMillis());
-        } catch (InterruptedException e) {
-            //
+        long millis = duration == null ? 0L : Math.max(0L, duration.toMillis());
+        if (millis <= 0L) {
+            return this;
+        }
+        // Inside a scheduler tick, park the task instead of blocking the worker:
+        // a stop-the-world save or hibernate must not wait out a /sleep, and other
+        // tasks keep running. The scheduler wakes the task when the delay expires.
+        if (status == NaruTaskStatus.RUNNING && session.scheduler() instanceof NaruSchedulerImpl scheduler) {
+            scheduler.sleep(this, duration);
+            return this;
+        }
+        // Called directly from outside a tick: preserve the synchronous contract of
+        // the public API while still noticing cancellation and restoring interrupt state.
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
+        while (!isKillRequested() && !status.isCompleted()) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0L) {
+                break;
+            }
+            try {
+                java.util.concurrent.TimeUnit.NANOSECONDS.sleep(
+                        Math.min(remaining, java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(50)));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
         return this;
     }

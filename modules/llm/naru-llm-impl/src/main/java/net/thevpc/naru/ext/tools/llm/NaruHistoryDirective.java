@@ -1,6 +1,7 @@
 package net.thevpc.naru.ext.tools.llm;
 
 import net.thevpc.naru.api.agent.*;
+import net.thevpc.naru.api.model.NaruContextViews;
 import net.thevpc.naru.api.model.NaruMessage;
 import net.thevpc.naru.api.model.NaruToolCall;
 import net.thevpc.naru.api.task.NaruTask;
@@ -192,23 +193,97 @@ public class NaruHistoryDirective extends NaruDirectiveBase {
         }
         NaruTask task = context.task();
         List<NaruUtils.LineRange> ranges = NaruUtils.parseRanges(cmdLine);
-        List<NaruMessage> messages = task.context(NaruSource.USER).messages();
-        int historySize = messages.size();
-        Set<Integer> toRemove = NaruUtils.resolveIndexes(ranges.toArray(new NaruUtils.LineRange[0]), historySize);
+        List<NaruMessage> raw = task.history();
+        // The rows shown by /history list are the context view, i.e. the same
+        // messages minus engine/directive lines and items a summary covers.
+        List<NaruMessage> visible = NaruContextViews.contextView(raw);
+        int historySize = visible.size();
+        Set<Integer> selected = NaruUtils.resolveIndexes(
+                ranges.toArray(new NaruUtils.LineRange[0]), historySize);
 
-        List<Integer> a = toRemove.stream().sorted(Comparator.<Integer>naturalOrder().reversed()).collect(Collectors.toList());
-        List<Integer> b = new ArrayList<>();
-        for (int i = 0; i < a.size(); i++) {
-            if (context.task().removeHistoryAt(a.get(i))) {
-                b.add(a.get(i));
+        Set<Integer> rawIndexes = new LinkedHashSet<>();
+        for (int visibleIndex : selected) {
+            if (visibleIndex < 0 || visibleIndex >= visible.size()) {
+                continue;
+            }
+            int rawIndex = identityIndexOf(raw, visible.get(visibleIndex));
+            if (rawIndex >= 0) {
+                rawIndexes.add(rawIndex);
             }
         }
-        context.outln(NMsg.ofC("removed %s history messages", b.size()));
-        return NaruStmtResult.ofSuccess(NElement.of(b.size()), null);
+        expandToolCallGroups(raw, rawIndexes);
 
-        // TODO: history drop is not pair-aware — dropping a tool_call or tool_result
-        // message individually will produce a malformed conversation history.
-        // Fix: group assistant+tool_call+tool_results by tool call id before removal.
+        List<Integer> ordered = rawIndexes.stream()
+                .sorted(Comparator.<Integer>naturalOrder().reversed())
+                .collect(Collectors.toList());
+        int removed = 0;
+        for (int index : ordered) {
+            if (task.removeHistoryAt(index)) {
+                removed++;
+            }
+        }
+        context.outln(NMsg.ofC("removed %s history messages", removed));
+        return NaruStmtResult.ofSuccess(NElement.of(removed), null);
+    }
+
+    /**
+     * The same message object may appear in the context view and the raw history;
+     * matching by identity avoids confusing two equal-looking messages.
+     */
+    private static int identityIndexOf(List<NaruMessage> messages, NaruMessage wanted) {
+        for (int i = 0; i < messages.size(); i++) {
+            if (messages.get(i) == wanted) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * A tool-call exchange is only valid as a whole: an assistant message carrying
+     * calls and every tool result answering those calls. Deleting any member of the
+     * group deletes the whole group, repeating to a fixed point because selecting a
+     * result also selects its owner and therefore its owner's sibling results.
+     */
+    private static void expandToolCallGroups(List<NaruMessage> history, Set<Integer> indexes) {
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (Integer index : new ArrayList<>(indexes)) {
+                NaruMessage selected = history.get(index);
+                if (selected.getRole() == NaruRole.assistant && selected.hasToolCalls()) {
+                    for (NaruToolCall call : selected.getToolCalls()) {
+                        String callId = call.getId();
+                        if (callId == null || callId.isBlank()) {
+                            continue;
+                        }
+                        for (int i = 0; i < history.size(); i++) {
+                            NaruMessage candidate = history.get(i);
+                            if (candidate.getRole() == NaruRole.tool
+                                    && callId.equals(candidate.getToolCallId())) {
+                                changed |= indexes.add(i);
+                            }
+                        }
+                    }
+                } else if (selected.getRole() == NaruRole.tool) {
+                    String callId = selected.getToolCallId();
+                    if (callId == null || callId.isBlank()) {
+                        continue;
+                    }
+                    for (int i = 0; i < history.size(); i++) {
+                        NaruMessage candidate = history.get(i);
+                        if (candidate.getRole() == NaruRole.assistant && candidate.hasToolCalls()) {
+                            for (NaruToolCall call : candidate.getToolCalls()) {
+                                if (callId.equals(call.getId())) {
+                                    changed |= indexes.add(i);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
 

@@ -447,13 +447,15 @@ public class NaruModelProtocolBase implements NaruModelProtocol {
         // verbatim, which is what we want — a retry must re-send the identical
         // prefix, not a freshly planned one that would invalidate itself.
         NaruCachingMode cachingMode = capabilities.cachingMode();
-        final NaruCachePlanView cachePlan;
+        NaruCachePlanView plannedCache;
         if (cachingMode != null && cachingMode != NaruCachingMode.NONE) {
-            cachePlan = NaruModelCaching.plan(context, provider().name(), model.model(),
+            plannedCache = NaruModelCaching.plan(context, provider().name(), model.model(),
                     cachingMode, preparedModelRequest);
         } else {
-            cachePlan = NaruCachePlanView.none();
+            plannedCache = NaruCachePlanView.none();
         }
+        final NaruCachePlanView cachePlan = prepareCacheState(preparedModelRequest, plannedCache,
+                cachingMode, context, env, false);
         NElement body = serialize(preparedModelRequest, cachePlan, context);
         byte[] jsonBody = formatRequestBody(body);
         NHttpClient http = NHttpClient.of()
@@ -548,13 +550,15 @@ public class NaruModelProtocolBase implements NaruModelProtocol {
         NaruModelRequest preparedModelRequest = preprocessRequest(mrequest, context);
 
         NaruCachingMode cachingMode = capabilities.cachingMode();
-        final NaruCachePlanView cachePlan;
+        NaruCachePlanView plannedCache;
         if (cachingMode != null && cachingMode != NaruCachingMode.NONE) {
-            cachePlan = NaruModelCaching.plan(context, provider().name(), model.model(),
+            plannedCache = NaruModelCaching.plan(context, provider().name(), model.model(),
                     cachingMode, preparedModelRequest);
         } else {
-            cachePlan = NaruCachePlanView.none();
+            plannedCache = NaruCachePlanView.none();
         }
+        final NaruCachePlanView cachePlan = prepareCacheState(preparedModelRequest, plannedCache,
+                cachingMode, context, env, true);
         // The body is built once and retried verbatim, exactly as in the batched
         // path: a retry must re-send the identical prefix, or it invalidates the
         // very cache state it is relying on.
@@ -643,6 +647,18 @@ public class NaruModelProtocolBase implements NaruModelProtocol {
 
 
     // ── Response parser ────────────────────────────────────────────────────────
+
+    /**
+     * Let a stateful-cache provider create, refresh or delete its provider-side
+     * resource before the request body is serialised. The returned plan may carry
+     * a {@link NaruCachePlanView#cachedResourceId()} and a prefix segment count so
+     * the serializer omits the content the resource already holds.
+     */
+    protected NaruCachePlanView prepareCacheState(NaruModelRequest request, NaruCachePlanView plan,
+                                                  NaruCachingMode mode, NaruModelContext context,
+                                                  Map<String, NElement> env, boolean stream) {
+        return plan;
+    }
 
     /**
      * Remember the prefix this turn actually sent.

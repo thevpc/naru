@@ -1,6 +1,6 @@
 # NARU as a Java library
 
-Four runnable examples, from lowest to highest level. Each one shows a job people usually
+Six runnable examples, from lowest to highest level. Each one shows a job people usually
 reach for a different tool to do, done with the same runtime.
 
 | Example | You would otherwise use | What it shows |
@@ -9,6 +9,8 @@ reach for a different tool to do, done with the same runtime.
 | [`Ex02Chain`](src/main/java/net/thevpc/naru/examples/Ex02Chain.java) | LangChain / LangChain4j | prompt templates, a sequential chain with memory, a Java tool the model calls, results read back in Java |
 | [`Ex03Graph`](src/main/java/net/thevpc/naru/examples/Ex03Graph.java) | LangGraph | nodes, shared state, a conditional review cycle, parallel branches with a join |
 | [`Ex04TurnServer`](src/main/java/net/thevpc/naru/examples/Ex04TurnServer.java) | a hand-rolled chat backend | an HTTP server that runs one turn per request and keeps each conversation asleep in a store between requests |
+| [`Ex05ApplicationStore`](src/main/java/net/thevpc/naru/examples/Ex05ApplicationStore.java) | a hand-wired persistence layer | an application-owned store root and store subclass passed to `newSession().store(...)` |
+| [`Ex06BackendTurns`](src/main/java/net/thevpc/naru/examples/Ex06BackendTurns.java) | a brittle bespoke turn queue | ordered turn events, idempotent retry returning the original outcome, and durable next turns |
 
 ## Running them
 
@@ -34,7 +36,7 @@ mvn -q exec:java -Dexample=net.thevpc.naru.examples.Ex03Graph -Dnaru.model=ollam
 Cloud providers read their key from the environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GEMINI_API_KEY`, ...): `-Dnaru.model=openai/gpt-4o-mini`.
 
-All four were run against the scripted model and against `ollama/qwen2.5-coder:7b`.
+All six examples run offline against the scripted model; the earlier provider-backed examples were also run against `ollama/qwen2.5-coder:7b`.
 
 ## The pieces
 
@@ -92,5 +94,6 @@ NaruWorkspace          the runtime: extensions, providers, settings      NaruWor
   repository, not only what is on your classpath, and fails if none is installed.
 - **Activating a handle is slow today** (tens of seconds): resolving the task's model reads the
   live model catalog of every provider over the network.
-- **The backend turn API is early.** Ex04 needed fixes in `NaruSessionHandleImpl` to work at all;
-  see the project README's TODO list for what is still missing (interrupts, acceptance tests).
+- **The backend turn API is complete for embedded use.** Handles support idempotent retries
+  (original outcomes persisted across hibernation), queued input, `INTERRUPT`, disconnect,
+  ordered events and capacity eviction; see `documentation/done/turn-concurrency-semantics.md`.

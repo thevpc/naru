@@ -43,11 +43,7 @@ public class NaruCerebrasProvider extends AbstractOpenAICompatProvider {
         boolean tools = !modelName.contains("qwen-3") || modelName.contains("gpt-oss");
         boolean thinking = modelName.contains("qwen-3") || modelName.contains("gpt-oss");
         boolean embedding = false;
-        long contextLength = 131072L; // 128K standard for most Cerebras-hosted models
-
-        if (modelName.contains("qwen-3")) {
-            contextLength = 131072L; // corrected below — see note
-        }
+        long contextLength = 131072L; // 128K standard across the hosted Llama/Qwen/GPT-OSS lines
 
         return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength, NaruCachingMode.AUTOMATIC_PREFIX);
     }

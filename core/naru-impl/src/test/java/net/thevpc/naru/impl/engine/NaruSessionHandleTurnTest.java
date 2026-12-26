@@ -7,6 +7,10 @@ import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruRole;
 import net.thevpc.naru.api.agent.NaruSession;
+import net.thevpc.naru.api.agent.NaruSessionBusyException;
+import net.thevpc.naru.api.agent.NaruBusyPolicy;
+import net.thevpc.naru.api.agent.NaruTurnEventListener;
+import net.thevpc.naru.api.agent.NaruTurnEvent;
 import net.thevpc.naru.api.agent.NaruSessionHandle;
 import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruTurnResult;
@@ -43,6 +47,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A backend handle runs one turn per submit and hibernates the session between turns.
@@ -175,6 +181,173 @@ public class NaruSessionHandleTurnTest {
             assertEquals("user turns seen: 2", answer.text());
         } finally {
             NaruSessionHandleImpl.whileHibernating = null;
+            release.countDown();
+        }
+    }
+
+    // ── turn concurrency semantics ────────────────────────────────────────────────
+
+    private static NaruSessionHandle handleWithPolicy(NaruWorkspace ws, String id, Answer answer,
+                                                      Duration grace, NaruBusyPolicy policy,
+                                                      NaruTurnEventListener listener) {
+        return ws.newSession()
+                .id(id)
+                .interactive()
+                .task(NaruTaskSpec.of().name("chat").model(CountingProvider.NAME + "/m"))
+                .interaction(answer)
+                .hibernateAfter(grace)
+                .busy(policy)
+                .listener(listener)
+                .buildHandle();
+    }
+
+    @Test
+    @Timeout(120)
+    public void idempotentRetryReturnsOriginalOutcomeWithoutRunningAgain() throws Exception {
+        NaruWorkspace ws = workspace();
+        String id = "idem-" + UUID.randomUUID();
+        NaruInput input = NaruInput.of("hello").idempotencyKey("turn-key-1");
+        Answer firstAnswer = new Answer();
+        NaruTurnResult first = handle(ws, id, firstAnswer).submit(input).result().get(1, TimeUnit.MINUTES);
+        assertNull(first.failure());
+        assertEquals(NaruTurnStatus.HIBERNATED, first.status());
+        assertEquals("user turns seen: 1", firstAnswer.text());
+
+        // same key, fresh handle and fresh session activation from the store: must return the
+        // original outcome and must not call the model again or echo output to the new interaction
+        Answer retryAnswer = new Answer();
+        NaruTurnResult retry = handle(ws, id, retryAnswer).submit(input).result().get(1, TimeUnit.MINUTES);
+        assertEquals(first.status(), retry.status());
+        assertEquals(first.pendingInputs(), retry.pendingInputs());
+        assertNull(retry.failure());
+        assertEquals("", retryAnswer.text(), "an idempotent retry runs no model and writes no answer");
+
+        Answer nextAnswer = new Answer();
+        NaruTurnResult next = handle(ws, id, nextAnswer).submit(NaruInput.of("next")).result().get(1, TimeUnit.MINUTES);
+        assertNull(next.failure());
+        assertEquals("user turns seen: 2", nextAnswer.text(),
+                "the first keyed input was delivered exactly once and the retry did not append history");
+    }
+
+    @Test
+    @Timeout(120)
+    public void queuedTurnWaitsForFirstTurnAndKeepsEachOutputOnItsOwnInteraction() throws Exception {
+        NaruWorkspace ws = workspace();
+        String id = "queue-" + UUID.randomUUID();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean block = new AtomicBoolean(true);
+        CountingProvider.beforeChat = request -> {
+            if (block.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    release.await(1, TimeUnit.MINUTES);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        try {
+            Answer a1 = new Answer();
+            NaruTurn first = handleWithPolicy(ws, id, a1, Duration.ZERO, NaruBusyPolicy.QUEUE, null)
+                    .submit(NaruInput.of("one"));
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "first turn never reached the model");
+            Answer a2 = new Answer();
+            NaruTurn second = handleWithPolicy(ws, id, a2, Duration.ZERO, NaruBusyPolicy.QUEUE, null)
+                    .submit(NaruInput.of("two"));
+            Assertions.assertFalse(second.result().isDone(), "the queued turn must wait for the first");
+            release.countDown();
+            NaruTurnResult r1 = first.result().get(1, TimeUnit.MINUTES);
+            NaruTurnResult r2 = second.result().get(1, TimeUnit.MINUTES);
+            assertNull(r1.failure());
+            assertNull(r2.failure());
+            assertEquals(NaruTurnStatus.AWAITING_INPUT, r1.status(),
+                    "the first turn completes before the queued one starts");
+            assertEquals(NaruTurnStatus.HIBERNATED, r2.status());
+            assertEquals("user turns seen: 1", a1.text());
+            assertEquals("user turns seen: 2", a2.text());
+        } finally {
+            CountingProvider.beforeChat = null;
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(120)
+    public void interruptBusyPolicyCancelsRunningTurnAndReportsInterrupted() throws Exception {
+        NaruWorkspace ws = workspace();
+        String id = "interrupt-" + UUID.randomUUID();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean block = new AtomicBoolean(true);
+        CountingProvider.beforeChat = request -> {
+            if (block.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    release.await(1, TimeUnit.MINUTES);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        try {
+            Answer a1 = new Answer();
+            NaruTurn first = handleWithPolicy(ws, id, a1, Duration.ZERO, NaruBusyPolicy.INTERRUPT, null)
+                    .submit(NaruInput.of("long"));
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "first turn never reached the model");
+            Answer a2 = new Answer();
+            assertThrows(NaruSessionBusyException.class, () ->
+                    handleWithPolicy(ws, id, a2, Duration.ZERO, NaruBusyPolicy.INTERRUPT, null)
+                            .submit(NaruInput.of("new")));
+            NaruTurnResult r1 = first.result().get(30, TimeUnit.SECONDS);
+            assertEquals(NaruTurnStatus.INTERRUPTED, r1.status());
+            assertNull(r1.failure());
+        } finally {
+            CountingProvider.beforeChat = null;
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(120)
+    public void disconnectDetachesEventsButTurnStillPersists() throws Exception {
+        NaruWorkspace ws = workspace();
+        String id = "disconnect-" + UUID.randomUUID();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean block = new AtomicBoolean(true);
+        CountingProvider.beforeChat = request -> {
+            if (block.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    release.await(1, TimeUnit.MINUTES);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        try {
+            List<NaruTurnEvent> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+            Answer a1 = new Answer();
+            NaruTurn turn = handleWithPolicy(ws, id, a1, Duration.ZERO, NaruBusyPolicy.QUEUE,
+                    events::add).submit(NaruInput.of("hello"));
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "turn never reached the model");
+            turn.disconnect();
+            int afterDisconnect = events.size();
+            release.countDown();
+            NaruTurnResult result = turn.result().get(1, TimeUnit.MINUTES);
+            assertNull(result.failure());
+            assertEquals(NaruTurnStatus.HIBERNATED, result.status());
+            Thread.sleep(100);
+            assertEquals(afterDisconnect, events.size(),
+                    "no listener event may arrive after disconnect");
+            Answer a2 = new Answer();
+            NaruTurnResult next = handle(ws, id, a2).submit(NaruInput.of("again"))
+                    .result().get(1, TimeUnit.MINUTES);
+            assertNull(next.failure());
+            assertEquals("user turns seen: 2", a2.text(), "the disconnected turn still persisted its history");
+        } finally {
+            CountingProvider.beforeChat = null;
             release.countDown();
         }
     }
@@ -345,9 +518,13 @@ public class NaruSessionHandleTurnTest {
     public static final class CountingProvider implements NaruModelProvider {
         static final String NAME = "handle-turn-fake";
 
+        static volatile java.util.function.Consumer<NaruModelRequest> beforeChat;
+
         private final NaruModelProtocol protocol = new NaruModelProtocol() {
             @Override
             public NaruResponse chat(NaruModelRequest request, NaruModelContext context) {
+                java.util.function.Consumer<NaruModelRequest> hook = beforeChat;
+                if (hook != null) hook.accept(request);
                 long users = request.messages().stream().filter(m -> m.getRole() == NaruRole.user).count();
                 return new NaruResponse(NaruMessage.assistant("user turns seen: " + users), true);
             }

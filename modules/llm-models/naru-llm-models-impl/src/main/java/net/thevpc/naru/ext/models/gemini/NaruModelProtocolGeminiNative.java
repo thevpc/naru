@@ -1,20 +1,38 @@
 package net.thevpc.naru.ext.models.gemini;
 
+import net.thevpc.naru.api.model.NaruCachePlanView;
+import net.thevpc.naru.api.model.NaruCachingMode;
+import net.thevpc.naru.api.model.NaruContextSegment;
 import net.thevpc.naru.api.model.NaruModelContext;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelProvider;
 import net.thevpc.naru.api.model.NaruModelRequest;
+import net.thevpc.naru.api.model.NaruModelRequestSerializer;
 import net.thevpc.naru.api.model.NaruResponse;
 import net.thevpc.naru.api.model.NaruStreamHandler;
 import net.thevpc.naru.ext.models.NaruModelProtocolBase;
+import net.thevpc.naru.ext.models.cache.NaruCacheBaseline;
+import net.thevpc.naru.ext.models.cache.NaruCacheKeyChain;
+import net.thevpc.naru.ext.models.cache.NaruCachePlan;
+import net.thevpc.naru.ext.models.cache.NaruModelCacheExtension;
+import net.thevpc.naru.ext.models.cache.NaruModelCaching;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementDeserializer;
+import net.thevpc.nuts.elem.NElementReader;
+import net.thevpc.nuts.elem.NElementWriter;
+import net.thevpc.nuts.elem.NObjectElement;
+import net.thevpc.nuts.log.NLog;
+import net.thevpc.nuts.net.NHttpClient;
 import net.thevpc.nuts.net.NHttpRequest;
+import net.thevpc.nuts.net.NHttpResponse;
+import net.thevpc.nuts.text.NMsg;
 import net.thevpc.nuts.time.NDuration;
 import net.thevpc.nuts.util.NBlankable;
 import net.thevpc.nuts.util.NOptional;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -120,6 +138,159 @@ public class NaruModelProtocolGeminiNative extends NaruModelProtocolBase {
         }
         return streamChat(request, context,
                 new NaruGeminiNativeStreamParser(providerName(), handler, model));
+    }
+
+    // ── CachedContent resource lifecycle (EXPLICIT_RESOURCE) ─────────────────
+
+    private record CachedResource(String id, long expiresAt) {
+    }
+
+    /**
+     * Reuses a still-valid resource when it covers exactly the current stable
+     * prefix; otherwise deletes the stale resource and creates a fresh one. Any
+     * failure degrades to an ordinary uncached request rather than failing the
+     * model call.
+     */
+    @Override
+    protected NaruCachePlanView prepareCacheState(NaruModelRequest request, NaruCachePlanView plan,
+                                                  NaruCachingMode mode, NaruModelContext context,
+                                                  Map<String, NElement> env, boolean stream) {
+        if (mode != NaruCachingMode.EXPLICIT_RESOURCE || context == null || request == null
+                || request.cacheableContext() == null || request.cacheableContext().isEmpty()
+                || !(plan instanceof NaruCachePlan cachePlan)) {
+            return plan;
+        }
+        List<Integer> breakpoints = cachePlan.cacheBreakpoints(Integer.MAX_VALUE);
+        List<NaruContextSegment> prefix = cachePlan.resourcePrefix(breakpoints);
+        if (prefix.isEmpty()) {
+            return cachePlan.withoutResource();
+        }
+        NaruModelCacheExtension cache = NaruModelCacheExtension.of(context);
+        if (cache == null) {
+            return plan;
+        }
+        List<String> prefixKeys = NaruCacheKeyChain.chain(prefix);
+        String providerName = providerName();
+        String modelName = model.model();
+        NaruCacheBaseline baseline = cache.baseline(providerName, modelName, mode);
+        long now = System.currentTimeMillis();
+        String existingId = baseline == null ? null : baseline.getCachedResourceId();
+        boolean existingUsable = baseline != null
+                && baseline.isResourceUsable(now, NaruModelCaching.RESOURCE_SAFETY_MARGIN_MILLIS);
+
+        if (existingId != null && !existingId.isBlank() && existingUsable
+                && baseline.getSegmentKeys().equals(prefixKeys)) {
+            return cachePlan.withResource(existingId, prefixKeys.size());
+        }
+
+        if (existingId != null && !existingId.isBlank()) {
+            deleteCachedContent(context, env, existingId);
+            cache.clearResource(providerName, modelName, mode);
+        }
+
+        NDuration ttl = cacheTtl(context);
+        CachedResource created = createCachedContent(context, env, prefix, ttl);
+        if (created == null) {
+            // could not create (too small, unavailable, transient): send the full
+            // request as usual and leave no stale resource id behind
+            cache.clearResource(providerName, modelName, mode);
+            return cachePlan.withoutResource();
+        }
+        cache.commitResource(providerName, modelName, mode, created.id(), created.expiresAt(),
+                prefixKeys, now);
+        return cachePlan.withResource(created.id(), prefixKeys.size());
+    }
+
+    /**
+     * Resource mode records the resource's own prefix keys in
+     * {@link #prepareCacheState}. Committing the whole current chain here would
+     * make the next turn believe the resource covers segments it never held.
+     * Only the fallback path (no resource was attached) records the chain.
+     */
+    @Override
+    protected void commitCacheState(NaruModelRequest request, NaruCachePlanView plan,
+                                    NaruCachingMode mode, NaruModelContext context) {
+        if (mode == NaruCachingMode.EXPLICIT_RESOURCE
+                && plan != null && plan.cachedResourceId() != null) {
+            return;
+        }
+        super.commitCacheState(request, plan, mode, context);
+    }
+
+    private NDuration cacheTtl(NaruModelContext context) {
+        return configValue(context, "cacheTtl").flatMap(NDuration::of)
+                .orElse(NDuration.ofSeconds(3600));
+    }
+
+    private CachedResource createCachedContent(NaruModelContext context, Map<String, NElement> env,
+                                               List<NaruContextSegment> prefix, NDuration ttl) {
+        String ttlText = Math.max(1L, ttl.toMillis() / 1000L) + "s";
+        long fallbackExpiry = System.currentTimeMillis() + Math.max(1000L, ttl.toMillis());
+        try {
+            NaruModelRequestSerializer ser = serializer;
+            if (!(ser instanceof NaruGeminiNativeRequestSerializer geminiSerializer)) {
+                return null;
+            }
+            NElement body = geminiSerializer.serializeCachedContent(prefix, model, ttlText);
+            String json = NElementWriter.ofJson().formatPlain(body);
+            NHttpClient http = NHttpClient.of()
+                    .connectTimeout(connectTimeout(context, env))
+                    .baseUri(url(context, env));
+            NHttpRequest request = http.POST("cachedContents")
+                    .timeout(readTimeout(context, env));
+            request.requestBody(json.getBytes(StandardCharsets.UTF_8));
+            request.contentType("application/json");
+            prepareRequest(request, body, context);
+            NHttpResponse response = request.run();
+            String responseBody = response.contentAsString();
+            if (response.isError()) {
+                NLog.of(NaruModelProtocolGeminiNative.class).log(NMsg.ofC(
+                        "Gemini cachedContent create failed (HTTP %s): %s",
+                        response.statusCode(), responseBody).asWarning());
+                return null;
+            }
+            NElement parsed = NElementReader.ofJson().read(responseBody);
+            NObjectElement root = parsed == null ? null : parsed.asObject().orNull();
+            String id = root == null ? null : root.getStringValue("name").orNull();
+            if (id == null || id.isBlank()) {
+                return null;
+            }
+            long expiresAt = fallbackExpiry;
+            String expireText = root.getStringValue("expireTime").orNull();
+            if (expireText != null && !expireText.isBlank()) {
+                try {
+                    expiresAt = Instant.parse(expireText).toEpochMilli();
+                } catch (RuntimeException ignored) {
+                    // keep the requested TTL as the fallback expiry
+                }
+            }
+            return new CachedResource(id, expiresAt);
+        } catch (RuntimeException ex) {
+            NLog.of(NaruModelProtocolGeminiNative.class).log(NMsg.ofC(
+                    "Gemini cachedContent create failed: %s", ex.getMessage()).asWarning());
+            return null;
+        }
+    }
+
+    private void deleteCachedContent(NaruModelContext context, Map<String, NElement> env, String id) {
+        try {
+            NHttpClient http = NHttpClient.of()
+                    .connectTimeout(connectTimeout(context, env))
+                    .baseUri(url(context, env));
+            NHttpRequest request = http.DELETE(id)
+                    .timeout(readTimeout(context, env));
+            NElement body = NElement.ofObjectBuilder().build();
+            prepareRequest(request, body, context);
+            NHttpResponse response = request.run();
+            if (response.isError()) {
+                NLog.of(NaruModelProtocolGeminiNative.class).log(NMsg.ofC(
+                        "Gemini cachedContent delete %s failed (HTTP %s)",
+                        id, response.statusCode()).asDebug());
+            }
+        } catch (RuntimeException ex) {
+            NLog.of(NaruModelProtocolGeminiNative.class).log(NMsg.ofC(
+                    "Gemini cachedContent delete %s failed: %s", id, ex.getMessage()).asDebug());
+        }
     }
 
     // ── Live-model listing facts (wire-level GETs, session-scoped) ─────────────

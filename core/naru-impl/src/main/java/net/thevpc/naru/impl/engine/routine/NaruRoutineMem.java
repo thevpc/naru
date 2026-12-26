@@ -159,10 +159,7 @@ public class NaruRoutineMem implements NaruRoutine {
         if (increment <= 0) {
             increment = 10;
         }
-        Integer lineNumber = lines.lastKey();
-        if (lineNumber == null) {
-            lineNumber = 0;
-        }
+        Integer lineNumber = lines.isEmpty() ? 0 : lines.lastKey();
         putLine(lineNumber + increment, text);
     }
 

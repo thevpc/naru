@@ -5,7 +5,12 @@ import net.thevpc.naru.api.agent.NaruRole;
 import java.time.Instant;
 import java.util.Set;
 
-/** Keyset query over message creation order. The cursor is opaque to callers. */
+/**
+ * Keyset query over a task's history in position order. The cursor is opaque to callers
+ * and points to an immutable message identity from a previous page; creation ordering
+ * metadata ({@link NaruStoredMessage#creationSequence()}, {@link NaruStoredMessage#createdAt()})
+ * stays attached to each message even when history positions are edited.
+ */
 public record NaruMessageQuery(String cursor, NaruMessageQueryDirection direction, int limit,
                                Set<NaruRole> roles, Instant createdFrom, Instant createdTo) {
     public NaruMessageQuery {
@@ -16,5 +21,16 @@ public record NaruMessageQuery(String cursor, NaruMessageQueryDirection directio
 
     public static NaruMessageQuery first(int limit) {
         return new NaruMessageQuery(null, NaruMessageQueryDirection.FORWARD, limit, Set.of(), null, null);
+    }
+
+    /** Inclusive lower bound check, matching creation-range filters. */
+    public boolean acceptsInstant(Instant createdAt) {
+        if (createdAt == null) {
+            return true;
+        }
+        if (createdFrom != null && createdAt.isBefore(createdFrom)) {
+            return false;
+        }
+        return createdTo == null || !createdAt.isAfter(createdTo);
     }
 }

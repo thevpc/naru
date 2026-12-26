@@ -173,7 +173,6 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
     }
 
     private NaruTurn submitOnce(NaruInput input) {
-        Pending pending = new Pending(input);
         Object lock = LOCKS.computeIfAbsent(id, x -> new Object());
         synchronized (lock) {
             Live live;
@@ -189,72 +188,195 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                         live = activate();
                         LIVE.put(id, live);
                     } catch (NaruCapacityException capacity) {
+                        Pending pending = new Pending(input, customInteraction);
                         WORKERS.execute(() -> awaitCapacity(pending, System.nanoTime() + capacityTimeout.toNanos()));
                         return new TurnImpl(pending, null);
                     }
                 }
             }
+            Pending pending = new Pending(input, customInteraction);
             synchronized (live.monitor) {
                 if (live.hibernating.get()) throw new HibernationInProgress(live.saving);
                 live.submits++;
                 live.lastUse = System.nanoTime();
-                TurnEvents events = new TurnEvents(listener, streaming, live.sequence);
-                pending.events = events;
-                live.current = pending;
-                live.interaction.events = events;
+
+                // Idempotent retries return the original persisted outcome, never re-running it.
+                NaruTurnResult prior = live.session.turnOutcome(input.idempotencyKey());
+                if (prior != null) {
+                    pending.future.complete(prior);
+                    return new TurnImpl(pending, live);
+                }
+                if (input.idempotencyKey() != null) {
+                    for (Pending other : live.turns) {
+                        if (other != pending && input.idempotencyKey().equals(other.input.idempotencyKey())) {
+                            other.future.whenComplete((r, e) -> {
+                                if (e != null) pending.future.completeExceptionally(e);
+                                else pending.future.complete(r);
+                            });
+                            return new TurnImpl(pending, live);
+                        }
+                    }
+                }
                 if (input.idempotencyKey() != null && live.session.hasDeliveredInputKey(input.idempotencyKey())) {
-                    events.close();
                     pending.future.complete(NaruTurnResult.hibernated(live.session.pendingInputs(), false));
                     return new TurnImpl(pending, live);
                 }
+                pending.events = new TurnEvents(listener, streaming, live.sequence);
+                live.turns.add(pending);
                 try {
                     List<NaruPendingInput> inputs = live.session.pendingInputs();
-                    if (!live.started || !inputs.isEmpty() || awaitingInput(live.session)) {
-                        // idle: this turn is the next one to run, so its output is this handle's.
-                        // A session still running a turn (QUEUE) keeps writing where it was.
-                        live.interaction.useFor(customInteraction, live.session);
-                    }
-                    if (!inputs.isEmpty()) {
+                    boolean awaiting = awaitingInput(live.session);
+                    boolean activeCurrent = live.current != null;
+                    if (live.started && !inputs.isEmpty() && !activeCurrent) {
+                        // idle session parked on input: this turn starts immediately
                         NaruPendingInput target = chooseInput(inputs, input.requestId());
-                        if (!live.session.deliverPendingInput(target.requestId(), input.text(), input.idempotencyKey())) {
+                        live.current = pending;
+                        pending.targetTaskId = target.taskId();
+                        live.interaction.useFor(pending.interaction, live.session);
+                        live.interaction.events = pending.events;
+                        boolean delivered = live.session.deliverPendingInput(
+                                target.requestId(), input.text(), input.idempotencyKey());
+                        if (!delivered) {
+                            live.current = null;
+                            pending.targetTaskId = -1;
+                            live.turns.remove(pending);
                             throw new IllegalStateException("pending input request expired: " + target.requestId());
                         }
-                        // a session just rehydrated from the store holds the parked request but
-                        // is not running yet: without this the answer is delivered to a task
-                        // nothing schedules, and the turn never ends
+                        pending.delivered = true;
+                    } else if (live.started && !inputs.isEmpty() && activeCurrent) {
+                        // active turn is still settling: preserve FIFO without overwriting its output routing
+                        live.queued.add(pending);
+                    } else if (live.started && awaiting) {
+                        live.queued.add(pending);
+                    } else if (live.started && !live.session.tasks().isEmpty()) {
+                        if (busy == NaruBusyPolicy.REJECT) {
+                            live.turns.remove(pending);
+                            pending.events.close();
+                            throw new NaruSessionBusyException(id);
+                        }
+                        if (busy == NaruBusyPolicy.INTERRUPT) {
+                            live.interrupted = true;
+                            for (NaruTask t : live.session.tasks()) {
+                                if (!t.status().isCompleted()) t.cancel("interrupted by a new turn");
+                            }
+                            live.turns.remove(pending);
+                            pending.events.close();
+                            live.changes++;
+                            live.monitor.notifyAll();
+                            throw new NaruSessionBusyException(id);
+                        }
+                        live.queued.add(pending);
+                    } else {
+                        live.queued.add(pending);
                         if (!live.started) {
                             live.session.start();
                             live.started = true;
                         }
-                    } else if (live.started && awaitingInput(live.session)) {
-                        // every task already waits for input, but its request is registered just
-                        // after the status changes: the session is idle, not busy, and the request
-                        // takes this from the queue when it is registered (onInputRequested)
-                        live.queued.add(pending);
-                    } else if (live.started && !live.session.tasks().isEmpty()) {
-                        if (busy == NaruBusyPolicy.REJECT) throw new NaruSessionBusyException(id);
-                        if (busy == NaruBusyPolicy.INTERRUPT) {
-                            for (NaruTask t : live.session.tasks())
-                                if (!t.status().isCompleted()) t.cancel("interrupted by a new turn");
-                            throw new NaruSessionBusyException(id);
-                        }
-                        live.queued.add(pending);
-                    } else if (!live.started) {
-                        live.queued.add(pending);
-                        live.session.start();
-                        live.started = true;
                     }
-                    live.turns.add(pending);
+                    live.changes++;
+                    live.monitor.notifyAll();
                 } catch (RuntimeException e) {
-                    events.close();
+                    if (pending.events != null) pending.events.close();
                     throw e;
                 }
             }
-            Pending selected = pending;
             Live selectedLive = live;
-            if (selectedLive.driving.compareAndSet(false, true))
-                WORKERS.execute(() -> awaitTurn(selectedLive, selected));
+            if (selectedLive.driving.compareAndSet(false, true)) {
+                WORKERS.execute(() -> awaitTurn(selectedLive, pending));
+            }
             return new TurnImpl(pending, selectedLive);
+        }
+    }
+
+    /** Make {@code pending} the active turn whose output goes to its interaction. Called under the live monitor. */
+    private void activateCurrent(Live live, Pending pending, long targetTaskId) {
+        live.current = pending;
+        pending.targetTaskId = targetTaskId;
+        live.interaction.useFor(pending.interaction, live.session);
+        live.interaction.events = pending.events;
+    }
+
+    /**
+     * A task turn is settled once the task it was delivered to either parked for the next input
+     * again or reached a terminal state. Reading the task is a field read; a task that
+     * deregistered between delivery and this check is settled too.
+     */
+    private static boolean currentSettled(Live live) {
+        Pending current = live.current;
+        if (current == null || !current.delivered) return false;
+        NaruTask task = live.session.findTask(current.targetTaskId).orNull();
+        if (task == null) return true;
+        NaruTaskStatus status;
+        try {
+            status = task.status();
+        } catch (RuntimeException e) {
+            return true;
+        }
+        return status.isCompleted() || status == NaruTaskStatus.BLOCKED_ON_INPUT;
+    }
+
+    /**
+     * Delivers the head of the live queue to one of the session's pending input requests.
+     * Queue delivery is centralized in the driver thread so a turn is only activated after
+     * the previous one has been answered and completed.
+     */
+    private boolean deliverQueuedIfPossible(Live live) {
+        List<NaruPendingInput> inputs = live.session.pendingInputs();
+        if (inputs.isEmpty()) return false;
+        Pending next = null;
+        NaruPendingInput target = null;
+        synchronized (live.monitor) {
+            if (live.current != null || live.queued.isEmpty()) return false;
+            Pending head = live.queued.peek();
+            if (head.input.requestId() != null) {
+                for (NaruPendingInput candidate : inputs) {
+                    if (head.input.requestId().equals(candidate.requestId())) {
+                        target = candidate;
+                        break;
+                    }
+                }
+                if (target == null) return false;
+            } else {
+                if (inputs.size() != 1) {
+                    throw new NaruAmbiguousInputException(inputs);
+                }
+                target = inputs.get(0);
+            }
+            live.queued.poll();
+            live.delivering++;
+            next = head;
+            activateCurrent(live, head, target.taskId());
+        }
+        boolean delivered = false;
+        try {
+            NaruTurnResult prior = live.session.turnOutcome(next.input.idempotencyKey());
+            if (prior != null) {
+                synchronized (live.monitor) {
+                    live.turns.remove(next);
+                    if (live.current == next) live.current = null;
+                }
+                next.future.complete(prior);
+                if (next.events != null) next.events.close();
+                return true;
+            }
+            delivered = live.session.deliverPendingInput(target.requestId(), next.input.text(), next.input.idempotencyKey());
+            if (delivered) {
+                next.delivered = true;
+            }
+            return delivered;
+        } finally {
+            synchronized (live.monitor) {
+                live.delivering--;
+                if (!delivered && live.current == next) {
+                    live.current = null;
+                    live.turns.remove(next);
+                    if (next.events != null) next.events.close();
+                    next.future.complete(NaruTurnResult.failed(
+                            new IllegalStateException("pending input request expired: " + target.requestId()), false));
+                }
+                live.changes++;
+                live.monitor.notifyAll();
+            }
         }
     }
 
@@ -326,24 +448,9 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
     private void onInputRequested(NaruInputRequest request) {
         Live live = LIVE.get(id);
         if (live == null) return;
-        Pending queued = null;
         synchronized (live.monitor) {
-            if (!live.queued.isEmpty()) {
-                if (live.queued.peek().input.requestId() == null
-                        || live.queued.peek().input.requestId().equals(request.requestId())) {
-                    queued = live.queued.poll();
-                    live.delivering++;
-                }
-            }
-        }
-        try {
-            if (queued != null) request.deliver(queued.input.text(), queued.input.idempotencyKey());
-        } finally {
-            synchronized (live.monitor) {
-                if (queued != null) live.delivering--;
-                live.changes++;
-                live.monitor.notifyAll();
-            }
+            live.changes++;
+            live.monitor.notifyAll();
         }
     }
 
@@ -359,23 +466,54 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                 synchronized (live.monitor) {
                     seenChanges = live.changes;
                 }
-                // read before the idle checks below, which run outside the monitor
                 long seenSubmits = live.submits;
+
+                // A parked task with no active turn takes the next queued input, one turn at a time.
+                if (live.current == null && live.started && deliverQueuedIfPossible(live)) {
+                    idleSince = 0;
+                    continue;
+                }
+                // If the active turn settled and another input is queued, answer it before starting
+                // the next turn so callers receive one outcome per submission in order.
+                if (live.current != null && live.current.delivered && currentSettled(live)) {
+                    boolean queued;
+                    synchronized (live.monitor) {
+                        queued = !live.queued.isEmpty() || live.delivering > 0;
+                    }
+                    if (queued) {
+                        completeCurrent(live, NaruTurnStatus.AWAITING_INPUT,
+                                live.session.pendingInputs(), null);
+                        idleSince = 0;
+                        continue;
+                    }
+                }
                 boolean hasTasks = live.session.hasLiveTasks();
                 if (live.started && !hasTasks) {
-                    if (live.session.isRunning()) live.session.save();
+                    NaruTurnStatus status = live.interrupted
+                            ? NaruTurnStatus.INTERRUPTED : NaruTurnStatus.COMPLETED;
+                    // read before the idle checks below, which run outside the monitor
+                    // (kept above for the task-completion path to compare driver liveness)
+                    List<NaruPendingInput> pendingInputs = live.session.pendingInputs();
+                    boolean lagged = pending != null && pending.events != null && pending.events.lagged();
+                    NaruTurnResult result = live.interrupted
+                            ? NaruTurnResult.interrupted(pendingInputs, lagged)
+                            : NaruTurnResult.completed(lagged);
+                    live.recordOutcomes(result);
+                    if (live.session.isRunning()) {
+                        live.session.save();
+                    }
                     // released before reported, as in hibernateLive
                     LIVE.remove(id, live);
-                    live.finishAll(NaruTurnResult.completed(pending.events.lagged()));
+                    live.finishAll(result);
                     return;
                 }
+                boolean activeSettled = live.current != null && live.current.delivered && currentSettled(live);
                 boolean undelivered;
                 synchronized (live.monitor) {
                     undelivered = !live.queued.isEmpty() || live.delivering > 0;
                 }
-                // a task parked on input is only idle once the input this turn carries has
-                // reached it: hibernating earlier dropped the first turn's text on the floor
-                if (inputPolicy == NaruInputBlockPolicy.HIBERNATE && !undelivered && live.session.isHibernateEligible()) {
+                boolean canIdle = (live.current == null || activeSettled) && !undelivered;
+                if (inputPolicy == NaruInputBlockPolicy.HIBERNATE && canIdle && live.session.isHibernateEligible()) {
                     if (idleSince == 0) idleSince = System.nanoTime();
                     if (!grace.isZero()) {
                         // pooled: the turn is answered now; the session stays warm for the next
@@ -393,10 +531,6 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                 } else {
                     idleSince = 0;
                 }
-                // woken by what can change the outcome (a task's status, an input request, the
-                // session stopping); this used to poll every 20 ms, 25,000 wake-ups a second with
-                // 500 turns in flight. The timeout bounds what is not signalled (a toolset
-                // releasing a resource) and the grace period still to run.
                 long timeoutMillis = WAKE_UP_MILLIS;
                 if (idleSince != 0) {
                     long left = grace.toMillis() - (System.nanoTime() - idleSince) / 1_000_000;
@@ -409,12 +543,44 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                 }
             }
         } catch (Throwable e) {
-
-            pending.events.emit(NaruTurnEvent.Kind.ERROR, new NMsgSnapshot(NException.getErrorFormattedMessage(e)).toElement());
+            boolean lagged = pending != null && pending.events != null && pending.events.lagged();
+            if (pending != null && pending.events != null) {
+                pending.events.emit(NaruTurnEvent.Kind.ERROR,
+                        new NMsgSnapshot(NException.getErrorFormattedMessage(e)).toElement());
+            }
+            NaruTurnResult failed = NaruTurnResult.failed(e, lagged);
+            live.recordOutcomes(failed);
+            try {
+                if (live.session.isRunning()) live.session.save();
+            } catch (RuntimeException ignored) {
+            }
             // released before reported, as in hibernateLive: a retry must not find it busy
             LIVE.remove(id, live);
-            live.finishAll(NaruTurnResult.failed(e, pending.events.lagged()));
+            live.finishAll(failed);
         }
+    }
+
+    private void completeCurrent(Live live, NaruTurnStatus status,
+                                 List<NaruPendingInput> pendingInputs, Throwable failure) {
+        Pending active;
+        synchronized (live.monitor) {
+            active = live.current;
+            if (active == null) return;
+            live.turns.remove(active);
+            live.current = null;
+            live.changes++;
+            live.monitor.notifyAll();
+        }
+        NaruTurnResult result = new NaruTurnResult(status, pendingInputs,
+                active.events != null && active.events.lagged(), failure);
+        if (active.input.idempotencyKey() != null) {
+            live.session.recordTurnOutcome(active.input.idempotencyKey(), result);
+        }
+        if (live.session.isRunning()) {
+            live.session.save();
+        }
+        active.future.complete(result);
+        if (active.events != null) active.events.close();
     }
 
     private void ensureCapacity() {
@@ -487,24 +653,34 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
      * complete outside the monitor, since a caller may submit again from their callback.
      */
     private void reportAwaitingInput(Live live, long seenSubmits, long seenChanges) {
-        List<Pending> answered;
+        Pending active;
         synchronized (live.monitor) {
-            if (live.turns.isEmpty() || live.submits != seenSubmits || live.changes != seenChanges
+            if (live.current == null || live.submits != seenSubmits || live.changes != seenChanges
                     || !live.queued.isEmpty() || live.delivering > 0) {
                 return;
             }
-            answered = new ArrayList<>(live.turns);
-            live.turns.clear();
+            active = live.current;
         }
         // answered means durable: a pooled session is otherwise first written when it
         // hibernates, and a crash before that lost the whole conversation. The history is
         // appended, not rewritten, and save() syncs the store's log
-        live.session.save();
         List<NaruPendingInput> pendingInputs = live.session.pendingInputs();
-        for (Pending p : answered) {
-            p.future.complete(NaruTurnResult.awaitingInput(pendingInputs, p.events != null && p.events.lagged()));
-            if (p.events != null) p.events.close();
+        NaruTurnResult result = NaruTurnResult.awaitingInput(pendingInputs,
+                active.events != null && active.events.lagged());
+        if (active.input.idempotencyKey() != null) {
+            live.session.recordTurnOutcome(active.input.idempotencyKey(), result);
         }
+        live.session.save();
+        synchronized (live.monitor) {
+            if (live.current == active) {
+                live.turns.remove(active);
+                live.current = null;
+                live.changes++;
+                live.monitor.notifyAll();
+            }
+        }
+        active.future.complete(result);
+        if (active.events != null) active.events.close();
     }
 
     /** Whether a conversation is loaded right now; for tests of the pool. */
@@ -538,6 +714,10 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
             TurnEvents events = live.events();
             events.emit(NaruTurnEvent.Kind.HIBERNATING, null);
             List<NaruPendingInput> pendingInputs = live.session.pendingInputs();
+            NaruTurnResult result = NaruTurnResult.hibernated(pendingInputs, events.lagged());
+            // recorded before tryHibernate saves the session metadata, so a retry after wake returns
+            // the original outcome instead of re-running the turn
+            live.recordOutcomes(result);
             if (!live.session.tryHibernate()) {
                 // the same, in the instant since: nothing was saved or torn down
                 return backOff(live, saving);
@@ -548,7 +728,7 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
             // and be told the session is busy
             LIVE.remove(live.session.uuid(), live);
             live.hibernated = true;
-            live.finishAll(NaruTurnResult.hibernated(pendingInputs, events.lagged()));
+            live.finishAll(result);
             // only now, out of LIVE: a waiting submit retries and activates from the store
             saving.complete(null);
             return true;
@@ -576,16 +756,28 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
             return pending.future;
         }
 
-        public void disconnect() { /* continue and persist by default */ }
+        public void disconnect() {
+            // Detach the event subscriber only; the turn keeps running and persists.
+            Pending p = pending;
+            if (p != null) {
+                p.disconnected = true;
+                if (p.events != null) p.events.disconnect();
+            }
+        }
     }
 
     private static final class Pending {
         final NaruInput input;
+        final NaruInteraction interaction;
         final CompletableFuture<NaruTurnResult> future = new CompletableFuture<>();
         volatile TurnEvents events;
+        volatile boolean disconnected;
+        volatile boolean delivered;
+        volatile long targetTaskId = -1L;
 
-        Pending(NaruInput input) {
+        Pending(NaruInput input, NaruInteraction interaction) {
             this.input = input;
+            this.interaction = interaction;
         }
     }
 
@@ -601,6 +793,8 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
         final AtomicBoolean hibernating = new AtomicBoolean();
         /** Set once hibernated: the turn driver of a session evicted by another one stops. */
         volatile boolean hibernated;
+        /** Set by INTERRUPT: the running turn completes with {@link NaruTurnStatus#INTERRUPTED}. */
+        volatile boolean interrupted;
         /** Completes when the hibernation under way ends; set with {@link #hibernating}. */
         volatile CompletableFuture<Void> saving = CompletableFuture.completedFuture(null);
         /** Turns submitted so far; written under {@link #monitor}, see {@link #hibernateLive}. */
@@ -651,35 +845,11 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                 }
 
                 public void onTaskStatusChanged(NaruTask t, NaruTaskStatus oldStatus, NaruTaskStatus newStatus) {
+                    // the driver is the single place that delivers queued input, activates turns
+                    // and completes their outcomes; status edges only wake it
                     synchronized (monitor) {
                         changes++;
                         monitor.notifyAll();
-                    }
-                    Pending p = current;
-                    if (newStatus == NaruTaskStatus.BLOCKED_ON_INPUT && p != null) {
-                        // the status can change before the input request is registered; taking
-                        // the queued input with nothing to deliver it to used to lose it, so it
-                        // stays queued for onInputRequested in that case
-                        NaruPendingInput request = session.pendingInputs().stream()
-                                .filter(x -> x.taskId() == t.id()).findFirst().orElse(null);
-                        Pending next = null;
-                        if (request != null) {
-                            synchronized (monitor) {
-                                next = queued.poll();
-                                if (next != null) delivering++;
-                            }
-                        }
-                        if (next != null) {
-                            try {
-                                session.deliverPendingInput(request.requestId(), next.input.text());
-                            } finally {
-                                synchronized (monitor) {
-                                    delivering--;
-                                    changes++;
-                                    monitor.notifyAll();
-                                }
-                            }
-                        }
                     }
                 }
             };
@@ -687,6 +857,16 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
 
         TurnEvents events() {
             return current == null ? interaction.events : current.events;
+        }
+
+        void recordOutcomes(NaruTurnResult result) {
+            for (Pending p : turns) {
+                if (p.input.idempotencyKey() != null) {
+                    session.recordTurnOutcome(p.input.idempotencyKey(),
+                            new NaruTurnResult(result.status(), result.pendingInputs(),
+                                    p.events != null && p.events.lagged(), result.failure()));
+                }
+            }
         }
 
         void finishAll(NaruTurnResult result) {
@@ -697,6 +877,8 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
             }
             turns.clear();
             synchronized (monitor) {
+                current = null;
+                queued.clear();
                 changes++;
                 monitor.notifyAll();
             }
@@ -710,6 +892,7 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
         final AtomicLong sequence;
         final AtomicBoolean lagged = new AtomicBoolean();
         final Map<NaruLogMode, StringBuilder> fragments = new ConcurrentHashMap<>();
+        final AtomicBoolean closed = new AtomicBoolean();
         volatile Thread consumer;
 
         TurnEvents(NaruTurnEventListener listener, boolean streaming) {
@@ -734,8 +917,8 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
             }
         }
 
-        void emit(NaruTurnEvent.Kind kind, NElement payload) {
-            if (listener == null || lagged.get()) return;
+        synchronized void emit(NaruTurnEvent.Kind kind, NElement payload) {
+            if (listener == null || lagged.get() || closed.get()) return;
             NaruTurnEvent event = new NaruTurnEvent(sequence.incrementAndGet(), kind, payload);
             if (!queue.offer(event)) {
                 lagged.set(true);
@@ -748,6 +931,14 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
         }
 
         void close() {
+            closed.set(true);
+            if (consumer != null) consumer.interrupt();
+        }
+
+        /** Stop event delivery immediately; used when the subscriber disconnected mid-turn. */
+        void disconnect() {
+            closed.set(true);
+            queue.clear();
             if (consumer != null) consumer.interrupt();
         }
     }

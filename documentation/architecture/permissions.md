@@ -722,9 +722,10 @@ firing one:
 | `perm.revoke` (custom) | payload `{id}` → `removeRule`. |
 | `perm.default` (custom) | payload `{effect}` → `defaultEffect(...)`. |
 
-Deliberately deferred to M6/M7: `TASK_TERMINATED` as a second teardown path
-(`onTaskDeregistered` already covers it), `ttlMs` scheduled revocation, and
-firing `POLICY_LOADED`/`DENIED`.
+Both `POLICY_LOADED` (after project rules load/reload) and `DENIED` (one event per
+non-allowed decision) are fired. Still deliberately deferred: `TASK_TERMINATED`
+as a second teardown path (`onTaskDeregistered` already covers it) and `ttlMs`
+scheduled revocation.
 
 Custom event names are declared as constants in `NaruPermissionsEvents`:
 
@@ -740,7 +741,8 @@ public final class NaruPermissionsEvents {
 
 `/fire perm.grant id=... type=file pattern=... actions=r,w` is the event-driven
 path the requirement asks for; `/on perm.denied` lets a task react to its own
-denials (the event itself lands in M7).
+denials. `/permission doctor` reports policy coverage, the project file and the
+bounded recent-denial audit.
 
 ### 6.3 Tools (model-facing)
 
@@ -832,8 +834,8 @@ is one line; there is no signature churn.
 | 8 | `WebToolHelper.searchWeb(...)` (`extensions/naru-web`) | `check(url(searchHost), FETCH, actor)` | `url`/`host` | `fetch` | task |
 | 9 | `RunShellTool` / `NaruShDirective` (`extensions/naru-shell`) | `check(shell(cmd), EXECUTE, actor)` | `shell`/`process` | `execute` | task |
 | 10 | MCP tool bridge (`extensions/naru-mcp`) | `check(mcpTool(name), CALL, actor)` | `mcp-tool` | `call` | task |
-| 11 | Optional: `NaruTaskImpl.chat(...)` / provider dispatch | `check(model(provider,model), CALL, actor)` | `model` | `call` | task |
-| 12 | Optional: `NaruReadlineStmt` (user input) | the readline statement is `creatorActor = session.userActor()` | — | — | user |
+| 11 | `NaruTaskImpl.chatOnce(...)` / provider dispatch | `check(model(provider,model), CALL, actor)` before protocol lookup/transport | `model` | `call` | task |
+| 12 | `NaruReadlineStmt` (user input) | the readline statement and the statements parsed from its line are stamped `creatorActor = session.userActor()` | — | — | user |
 
 Hook #1 and #3 are the **central gates** for tools and directives; #4 makes the
 denial invisible to the model rather than a runtime error; #5–#10 are the
@@ -876,7 +878,7 @@ inserts a new first-match denial ahead of the allow.
 
 Each milestone is independently shippable and leaves the system green.
 
-Implemented and tested: **M0–M6**. Not started: **M7**.
+Implemented and tested: **M0–M7**.
 
 ### M0 — Value types (no behaviour change)
 - Add `net.thevpc.naru.api.access`: `NaruPrincipal(Type)`, `NaruActorKind`,
@@ -941,13 +943,20 @@ Implemented and tested: **M0–M6**. Not started: **M7**.
   fine-grained checks too.
 - Tests: `NaruFsGuardTest`, `NaruWebGuardTest`, `NaruShellGuardTest`,
   `NaruMcpGuardTest`.
-- Deferred: the optional model gate (#11) and the readline identity (#12) are not
-  wired yet; the model dispatch still runs un-policed.
+- Model gate (#11): `NaruTaskImpl.chatOnce` checks `model <provider>/<model>` with
+  action `call` before resolving the protocol/transport; `DENY` throws
+  `NaruAccessDeniedException`, `ASK` records a ticket through the approval broker
+  (or consumes a one-shot allowance). Covered by `NaruAccessEnforcementTest`.
+- Readline identity (#12): prompt input is stamped with the session user actor,
+  including the statements parsed from a delivered line, even in an agent task.
+  Covered by `NaruActorThreadingTest`.
 
-### M7 — Hardening (opt-in)
+### M7 — Hardening (opt-in, implemented)
 - `defaultEffect=deny` via `naru.perm.defaultEffect` config; built-in safe rules.
-- Audit log via `NaruAccessPolicyListener` → `perm.denied` events.
-- `/permission doctor` to report denied-recently and unconfigured domains.
+- Audit log via `NaruAccessPolicyListener` → `perm.denied` events plus a bounded
+  recent-denial buffer on the extension.
+- `/permission doctor` reports policy coverage, builtins/config state, project
+  file presence, unconfigured domains, and recent denials.
 
 ---
 

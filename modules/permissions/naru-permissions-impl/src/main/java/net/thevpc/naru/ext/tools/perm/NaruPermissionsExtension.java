@@ -1,7 +1,10 @@
 package net.thevpc.naru.ext.tools.perm;
 
+import net.thevpc.naru.api.access.NaruAccessDecision;
 import net.thevpc.naru.api.access.NaruAccessEffect;
 import net.thevpc.naru.api.access.NaruAccessPolicy;
+import net.thevpc.naru.api.access.NaruAccessPolicyListener;
+import net.thevpc.naru.api.access.NaruAccessRequest;
 import net.thevpc.naru.api.access.NaruAction;
 import net.thevpc.naru.api.access.NaruActor;
 import net.thevpc.naru.api.access.NaruActorKind;
@@ -20,6 +23,10 @@ import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.util.NLiteral;
 
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 
@@ -58,7 +65,15 @@ import java.util.Map;
  * sit ahead of both.
  */
 public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessionListener,
-        NaruPermissionStore {
+        NaruPermissionStore, NaruAccessPolicyListener {
+
+    /** One denied (or approval-gated) decision kept for {@code /permission doctor}. */
+    public record DenialAudit(String actor, String action, String resourceType, String locator,
+                              String effect, String ruleId, String reason, long taskId, Instant at) {
+    }
+
+    private static final int MAX_RECENT_DENIALS = 100;
+    private final Deque<DenialAudit> recentDenials = new ArrayDeque<>();
 
     public static final String NAME = "permissions";
 
@@ -99,6 +114,7 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         }
         if (!registered) {
             session.addSessionListener(this);
+            session.accessPolicy().addListener(this);
             registered = true;
         }
         if (isEnabled(session)) {
@@ -136,6 +152,7 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         }
         installBuiltins(session);
         store.loadProjectRules();
+        firePolicyLoaded(session, "start");
     }
 
     @Override
@@ -146,6 +163,7 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         }
         installBuiltins(session);
         store.loadProjectRules();
+        firePolicyLoaded(session, "reload");
     }
 
     @Override
@@ -157,6 +175,7 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         // Relative patterns are resolved against the task's current project dir at
         // check time, so nothing has to be rewritten; only the file location moved.
         s.loadProjectRules();
+        firePolicyLoaded(session, "session-dir-change");
     }
 
     @Override
@@ -235,6 +254,77 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         }
     }
 
+    // ── policy audit (M7) ───────────────────────────────────────────────────
+
+    @Override
+    public void onDecision(NaruAccessRequest request, NaruAccessDecision decision) {
+        if (decision == null || decision.allowed()) {
+            return;
+        }
+        NaruSession s = this.session;
+        if (s == null || !isEnabled(s) || request == null) {
+            return;
+        }
+        DenialAudit audit = new DenialAudit(
+                request.actor() == null ? "<unknown>" : request.actor().toString(),
+                request.action() == null ? "?" : request.action().id(),
+                request.resource() == null ? "?" : request.resource().type().id(),
+                request.resource() == null ? "" : request.resource().locator(),
+                decision.effect() == null ? "deny" : decision.effect().name().toLowerCase(),
+                decision.matchedRule().map(NaruPermissionRule::id).orNull(),
+                decision.reason(),
+                request.task() == null ? -1L : request.task().id(),
+                Instant.now());
+        synchronized (recentDenials) {
+            recentDenials.addLast(audit);
+            while (recentDenials.size() > MAX_RECENT_DENIALS) {
+                recentDenials.removeFirst();
+            }
+        }
+        try {
+            Map<String, NElement> payload = new java.util.LinkedHashMap<>();
+            payload.put("actor", NElement.ofString(audit.actor()));
+            payload.put("action", NElement.ofString(audit.action()));
+            payload.put("resourceType", NElement.ofString(audit.resourceType()));
+            payload.put("locator", NElement.ofString(audit.locator()));
+            payload.put("effect", NElement.ofString(audit.effect()));
+            if (audit.ruleId() != null) {
+                payload.put("ruleId", NElement.ofString(audit.ruleId()));
+            }
+            if (audit.reason() != null) {
+                payload.put("reason", NElement.ofString(audit.reason()));
+            }
+            if (audit.taskId() > 0) {
+                payload.put("taskId", NElement.ofLong(audit.taskId()));
+            }
+            s.fireEvent(NaruPermissionsEvents.DENIED, payload);
+        } catch (RuntimeException ignored) {
+            // audit reporting must never turn a denial into a crash
+        }
+    }
+
+    /** The most recent denied decisions, oldest first (bounded). */
+    public List<DenialAudit> recentDenials() {
+        synchronized (recentDenials) {
+            return new ArrayList<>(recentDenials);
+        }
+    }
+
+    public void clearRecentDenials() {
+        synchronized (recentDenials) {
+            recentDenials.clear();
+        }
+    }
+
+    private void firePolicyLoaded(NaruSession session, String reason) {
+        try {
+            session.fireEvent(NaruPermissionsEvents.POLICY_LOADED,
+                    Map.of("reason", NElement.ofString(reason)));
+        } catch (RuntimeException ignored) {
+            // an event log that cannot append must not stop policy loading
+        }
+    }
+
     // ── spawn confinement ───────────────────────────────────────────────────
 
     /**
@@ -274,6 +364,7 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         if (s != null && registered) {
             try {
                 s.removeSessionListener(this);
+                s.accessPolicy().removeListener(this);
             } catch (RuntimeException ignored) {
                 // a session that is already stopped refuses new listener edits; the
                 // listener dies with it, so there is nothing to clean up
@@ -354,6 +445,7 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
             return "no store for this session";
         }
         st.loadProjectRules();
+        firePolicyLoaded(s, "reload");
         return null;
     }
 

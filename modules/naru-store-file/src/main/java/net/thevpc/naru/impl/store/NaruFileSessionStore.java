@@ -71,6 +71,16 @@ public class NaruFileSessionStore implements NaruSessionStore {
     /** The shape of a placeholder name, used only to seed a missing counter file. */
     private static final Pattern PLACEHOLDER_SESSION_NAME = Pattern.compile("^Session (\\d+)$");
 
+    /** Test seam: invoked between checkpoint pieces so recovery can be exercised. */
+    static volatile java.util.function.Consumer<String> checkpointHook;
+
+    private static void checkpointPoint(String point) {
+        java.util.function.Consumer<String> hook = checkpointHook;
+        if (hook != null) {
+            hook.accept(point);
+        }
+    }
+
     private final NaruStoreConfig config;
     private final NPath publicRoot;
     private final NPath privateRoot;
@@ -700,6 +710,88 @@ public class NaruFileSessionStore implements NaruSessionStore {
         return sessionDir.resolve("tasks").resolve(Long.toString(taskId));
     }
 
+    private static NPath messageMetaFile(NPath taskDir) {
+        return taskDir.resolve("message-meta.tson");
+    }
+
+    private NaruMessageStoreState loadMessageMeta(NPath taskDir) {
+        NPath f = messageMetaFile(taskDir);
+        if (!NaruFileIo.isFile(f)) {
+            return new NaruMessageStoreState();
+        }
+        try {
+            return NaruMessageStoreState.of(read(f));
+        } catch (RuntimeException e) {
+            return new NaruMessageStoreState();
+        }
+    }
+
+    private void saveMessageMeta(NPath taskDir, NaruMessageStoreState state) {
+        try {
+            writeSessionFile(messageMetaFile(taskDir), pretty(state.toElement()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private void recordCreatedMeta(NPath taskDir, java.util.Set<String> before, java.util.List<String> afterIds) {
+        NaruMessageStoreState meta = loadMessageMeta(taskDir);
+        boolean changed = false;
+        Instant now = Instant.now();
+        long nextSeq = meta.nextSequence(afterIds);
+        for (String id : afterIds) {
+            if (!before.contains(id) && meta.storedSequence(id) == null) {
+                meta.recordCreated(id, now, nextSeq++);
+                changed = true;
+            }
+        }
+        if (changed) {
+            saveMessageMeta(taskDir, meta);
+        }
+    }
+
+    private void pruneRemovedMeta(NPath taskDir, java.util.Set<String> before, java.util.List<String> afterIds) {
+        NaruMessageStoreState meta = loadMessageMeta(taskDir);
+        boolean changed = false;
+        java.util.Set<String> after = new LinkedHashSet<>(afterIds);
+        for (String old : before) {
+            if (!after.contains(old)) {
+                meta.remove(old);
+                changed = true;
+            }
+        }
+        if (changed) {
+            saveMessageMeta(taskDir, meta);
+        }
+    }
+
+    @Override
+    public NElement loadMessageStoreState(String uuid, NaruSessionScope scope, long taskId) {
+        recoverJournal(rootOf(scope).resolve(uuid));
+        NPath dir = taskDir(rootOf(scope).resolve(uuid), taskId);
+        NPath f = messageMetaFile(dir);
+        return NaruFileIo.isFile(f) ? read(f) : null;
+    }
+
+    @Override
+    public void saveMessageStoreState(String uuid, NaruSessionScope scope, long taskId, NElement state) {
+        recoverJournal(rootOf(scope).resolve(uuid));
+        NPath dir = taskDir(requireDir(uuid, scope), taskId);
+        if (state == null) {
+            try {
+                deleteSessionFile(messageMetaFile(dir));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return;
+        }
+        try {
+            writeSessionFile(messageMetaFile(dir), pretty(state));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     @Override
     public void saveTask(String uuid, NaruSessionScope scope, NaruTaskState task) {
         saveTaskAndGetHistoryIds(uuid, scope, task);
@@ -717,9 +809,13 @@ public class NaruFileSessionStore implements NaruSessionStore {
         NPath sessionDir = requireDir(uuid, scope);
         NPath dir = taskDir(sessionDir, task.id());
         NaruFileIo.mkdirs(dir);
+        Set<String> before = referencedHistoryIds(dir);
         // messages first: the skeleton names them, and a skeleton must never name a message
         // that is not there yet
         HistoryWrite write = writeHistory(dir, task.history());
+        recordCreatedMeta(dir, before, write.ids());
+        pruneRemovedMeta(dir, before, write.ids());
+        checkpointPoint("saveTask:before-skeleton");
         commitHistory(dir, task.skeleton(), write);
         return List.copyOf(write.ids());
     }
@@ -738,19 +834,25 @@ public class NaruFileSessionStore implements NaruSessionStore {
         NPath dir = taskDir(requireDir(uuid, scope), taskId);
         NPath historyDir = dir.resolve("history");
         NaruFileIo.mkdirs(historyDir);
+        Set<String> before = referencedHistoryIds(dir);
         long next = nextId(historyDir);
         List<String> ids = new ArrayList<>(storedIds.size() + appended.size());
         ids.addAll(storedIds);
+        List<String> created = new ArrayList<>();
         try {
             for (NaruMessage message : appended) {
                 String id = idOf(next++);
                 writeSessionFile(historyFile(historyDir, id), pretty(message.toElement()));
                 ids.add(id);
+                created.add(id);
             }
             writeSessionFile(historyDir.resolve("next-id"), Long.toString(next));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        checkpointPoint("append:after-messages");
+        recordCreatedMeta(dir, before, ids);
+        checkpointPoint("append:before-skeleton");
         commitHistory(dir, skeleton, new HistoryWrite(ids, List.of()));
         return ids;
     }
@@ -824,31 +926,44 @@ public class NaruFileSessionStore implements NaruSessionStore {
                 if (id != null) ids.add(id);
             }
         }
-        ids.sort(Comparator.comparingLong(NaruFileSessionStore::messageSequence));
-        if (query.direction() == NaruMessageQueryDirection.BACKWARD) java.util.Collections.reverse(ids);
-        long cursor = query.cursor() == null ? Long.MIN_VALUE : messageSequence(query.cursor());
+        NaruMessageStoreState meta = loadMessageMeta(taskDir);
+        boolean backward = query.direction() == NaruMessageQueryDirection.BACKWARD;
+        int step = backward ? -1 : 1;
+        int startIndex = backward ? ids.size() - 1 : 0;
+        int cursorIndex = -1;
+        if (query.cursor() != null) {
+            cursorIndex = ids.indexOf(query.cursor());
+            if (cursorIndex >= 0) {
+                startIndex = cursorIndex + step;
+            }
+        }
+        long fallbackSeq = query.cursor() == null ? Long.MIN_VALUE : meta.sequenceFor(query.cursor());
         List<NaruStoredMessage> selected = new ArrayList<>();
         NPath historyDir = taskDir.resolve("history");
         boolean more = false;
-        for (String id : ids) {
-            long sequence = messageSequence(id);
-            if (query.cursor() != null && (query.direction() == NaruMessageQueryDirection.FORWARD
-                    ? sequence <= cursor : sequence >= cursor)) continue;
+        for (int i = startIndex; i >= 0 && i < ids.size(); i += step) {
+            String id = ids.get(i);
+            long sequence = meta.sequenceFor(id);
+            if (query.cursor() != null && cursorIndex < 0) {
+                if (!backward ? sequence <= fallbackSeq : sequence >= fallbackSeq) continue;
+            }
             NPath file = historyFile(historyDir, id);
             if (!NaruFileIo.isFile(file)) continue;
             NaruMessage message = NaruMessage.of(read(file));
-            if (message == null || (!query.roles().isEmpty() && !query.roles().contains(message.getRole()))) continue;
+            if (message == null) continue;
+            if (!query.roles().isEmpty() && !query.roles().contains(message.getRole())) continue;
+            Instant createdAt = meta.createdAt(id);
+            if (!query.acceptsInstant(createdAt)) continue;
             if (selected.size() == query.limit()) { more = true; break; }
-            selected.add(new NaruStoredMessage(id, sequence, message));
+            selected.add(new NaruStoredMessage(id, sequence, message, createdAt));
         }
-        String next = selected.isEmpty() ? null : selected.get(selected.size() - 1).id();
+        String next = more && !selected.isEmpty() ? selected.get(selected.size() - 1).id() : null;
         String previous = selected.isEmpty() ? null : selected.get(0).id();
         return new NaruMessagePage(selected, next, previous, more);
     }
 
     private static long messageSequence(String id) {
-        try { return Long.parseLong(id); }
-        catch (RuntimeException ignored) { return id.hashCode() & 0x7fffffffL; }
+        return NaruMessageStoreState.defaultSequence(id);
     }
 
     @Override
@@ -1125,6 +1240,9 @@ public class NaruFileSessionStore implements NaruSessionStore {
         // method's business to invent
         NElement skeleton = taskSkeleton(dir);
         HistoryWrite write = writeHistory(dir, messages);
+        recordCreatedMeta(dir, before, write.ids());
+        pruneRemovedMeta(dir, before, write.ids());
+        checkpointPoint("save:before-skeleton");
         commitHistory(dir, skeleton, write);
         int created = 0;
         for (String id : write.ids()) {

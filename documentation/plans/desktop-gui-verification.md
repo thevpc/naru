@@ -8,6 +8,11 @@ Verdict: **8 of 9 claims confirmed** (two stronger than stated), **one partially
 (Maven version). Plus two findings the plan does not yet account for: **approval prompts
 do not exist in the engine at all**, and **directive completion coverage is partial**.
 
+> **Historical note (2026-12-26):** this is the verification report as written before
+> implementation. Claim 7 (approvals) is now implemented across library, console and
+> desktop — see [`documentation/done/human-in-the-loop-surfaces.md`](../done/human-in-the-loop-surfaces.md)
+> and [`documentation/architecture/permissions.md`](../architecture/permissions.md).
+
 ---
 
 ## Claim-by-claim

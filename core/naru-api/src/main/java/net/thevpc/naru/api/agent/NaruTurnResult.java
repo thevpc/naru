@@ -20,4 +20,7 @@ public record NaruTurnResult(NaruTurnStatus status, List<NaruPendingInput> pendi
     public static NaruTurnResult failed(Throwable error, boolean lagged) {
         return new NaruTurnResult(NaruTurnStatus.FAILED, List.of(), lagged, error);
     }
+    public static NaruTurnResult interrupted(List<NaruPendingInput> pending, boolean lagged) {
+        return new NaruTurnResult(NaruTurnStatus.INTERRUPTED, pending, lagged, null);
+    }
 }

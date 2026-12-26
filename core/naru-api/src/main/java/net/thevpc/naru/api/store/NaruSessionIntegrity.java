@@ -87,7 +87,9 @@ public final class NaruSessionIntegrity {
                             "history id does not resolve to a stored message"));
                 }
             }
-            if (state.history().size() != state.historyIds().size()) {
+            // Legacy inline histories have bodies in the skeleton and no ids yet; that is a
+            // compatible old format, not a dangling reference. Repair migrates them on demand.
+            if (!state.historyIds().isEmpty() && state.history().size() != state.historyIds().size()) {
                 issues.add(new NaruSessionIntegrityReport.Issue("history_count_mismatch", taskId, null,
                         "skeleton lists " + state.historyIds().size()
                                 + " ids but " + state.history().size() + " messages resolved"));

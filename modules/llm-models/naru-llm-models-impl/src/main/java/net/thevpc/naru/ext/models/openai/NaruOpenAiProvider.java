@@ -56,13 +56,17 @@ public class NaruOpenAiProvider extends AbstractOpenAICompatProvider {
         boolean tools = true;
         boolean thinking = modelName.contains("o1") || modelName.contains("o3")
                 || modelName.contains("o4") || modelName.contains("gpt-5");
-        boolean embedding = modelName != null && modelName.toLowerCase(java.util.Locale.ROOT).contains("embed");
-        long contextLength = 131072L; // 128K standard for the current GPT/O lines
-        if (modelName.contains("gpt-4.1")) {
+        String lower = modelName == null ? "" : modelName.toLowerCase(java.util.Locale.ROOT);
+        boolean embedding = lower.contains("embed");
+        long contextLength = 131072L; // 128K standard for GPT-4o / GPT-4.1 non-long lines
+        if (lower.contains("gpt-4.1")) {
             contextLength = 1048576L; // the 4.1 line has 1M context
-        }
-        if (modelName.contains("o3") || modelName.contains("o4")) {
-            contextLength = 262144L; // 200K for the O3/O4 reasoning lines
+        } else if (lower.contains("gpt-5")) {
+            contextLength = 400000L; // GPT-5 family input window
+        } else if (lower.contains("o1") || lower.contains("o3") || lower.contains("o4")) {
+            contextLength = 200000L; // 200K for O-series reasoning models
+        } else if (embedding) {
+            contextLength = 8191L; // text-embedding-3 input limit
         }
         return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength,
                 NaruCachingMode.AUTOMATIC_PREFIX);

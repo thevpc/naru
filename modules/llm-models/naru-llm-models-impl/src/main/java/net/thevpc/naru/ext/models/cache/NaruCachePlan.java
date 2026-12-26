@@ -25,14 +25,24 @@ public final class NaruCachePlan implements NaruCachePlanView {
     private final int validPrefix;
     private final NaruCachingMode mode;
     private final int divergenceIndex;
+    private final String cachedResourceId;
+    private final int cachedPrefixSegmentCount;
 
     private NaruCachePlan(List<NaruContextSegment> segments, List<String> segmentKeys,
-                          int validPrefix, NaruCachingMode mode, int divergenceIndex) {
+                          int validPrefix, NaruCachingMode mode, int divergenceIndex,
+                          String cachedResourceId, int cachedPrefixSegmentCount) {
         this.segments = segments;
         this.segmentKeys = segmentKeys;
         this.validPrefix = validPrefix;
         this.mode = mode;
         this.divergenceIndex = divergenceIndex;
+        this.cachedResourceId = cachedResourceId;
+        this.cachedPrefixSegmentCount = cachedPrefixSegmentCount;
+    }
+
+    private NaruCachePlan(List<NaruContextSegment> segments, List<String> segmentKeys,
+                          int validPrefix, NaruCachingMode mode, int divergenceIndex) {
+        this(segments, segmentKeys, validPrefix, mode, divergenceIndex, null, 0);
     }
 
     /**
@@ -54,7 +64,48 @@ public final class NaruCachePlan implements NaruCachePlanView {
             return new NaruCachePlan(segments, keys, 0, mode, 0);
         }
         int valid = NaruCacheKeyChain.validPrefixLength(baseline.getSegmentKeys(), keys);
-        return new NaruCachePlan(segments, keys, valid, mode, valid);
+        String resourceId = null;
+        int resourceSegments = 0;
+        if (mode == NaruCachingMode.EXPLICIT_RESOURCE
+                && baseline.getCachedResourceId() != null
+                && !baseline.getCachedResourceId().isBlank()) {
+            int resourceKeys = baseline.getSegmentKeys().size();
+            // The resource is reusable only when every segment it holds still
+            // matches the leading prefix of this request. A divergence inside
+            // the resource, or a history shorter than it, makes it unusable.
+            if (resourceKeys > 0 && keys.size() >= resourceKeys && valid >= resourceKeys) {
+                resourceId = baseline.getCachedResourceId();
+                resourceSegments = resourceKeys;
+            }
+        }
+        return new NaruCachePlan(segments, keys, valid, mode, valid, resourceId, resourceSegments);
+    }
+
+    @Override
+    public String cachedResourceId() {
+        return cachedResourceId;
+    }
+
+    @Override
+    public int cachedPrefixSegmentCount() {
+        return cachedPrefixSegmentCount;
+    }
+
+    /**
+     * Return a copy bound to a concrete provider-side resource covering the
+     * leading {@code prefixSegments} segments.
+     */
+    public NaruCachePlan withResource(String resourceId, int prefixSegments) {
+        return new NaruCachePlan(segments, segmentKeys, validPrefix, mode, divergenceIndex,
+                resourceId, Math.max(0, prefixSegments));
+    }
+
+    /**
+     * Return a copy with no provider resource attached while keeping the key
+     * chain and valid-prefix information.
+     */
+    public NaruCachePlan withoutResource() {
+        return new NaruCachePlan(segments, segmentKeys, validPrefix, mode, divergenceIndex, null, 0);
     }
 
     /**

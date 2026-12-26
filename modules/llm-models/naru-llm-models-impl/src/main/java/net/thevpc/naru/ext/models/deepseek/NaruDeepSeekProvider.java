@@ -53,8 +53,7 @@ public class NaruDeepSeekProvider extends AbstractOpenAICompatProvider {
         boolean tools = true;
         boolean thinking = modelName.contains("reasoner"); // deepseek-reasoner has thinking capabilities
         boolean embedding = false;
-        long contextLength = 32768L; // 32K context for deepseek-chat and deepseek-reasoner
-        // TODO: adjust context length per model if needed
+        long contextLength = 131072L; // 128K context for current deepseek-chat and deepseek-reasoner
         return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength,
                 NaruCachingMode.AUTOMATIC_PREFIX);
     }

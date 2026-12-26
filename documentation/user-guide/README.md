@@ -17,7 +17,9 @@
 | [Session settings and the env chain](content/session-settings.md) | ✅ |
 | [Model assessment](content/model-assessment.md)           | ✅ |
 | [Thinking control](content/thinking-control.md)           | ✅ |
-| More guides (routines, tools, ...)                | 🚧 coming |
+| [Routines and named inputs](content/routines-and-inputs.md) | ✅ |
+| [Token budget and prices](content/budget.md)             | ✅ |
+| [Permissions and approvals](content/permissions-and-approvals.md) | ✅ |
 
 ---
 
@@ -51,3 +53,6 @@
 - [Override a file-tool cap per task, session or project](content/session-settings.md#3-narufs-the-file-tool-limits)
 - [Tune the Ollama context window and keep a local model resident](content/session-settings.md#4-ollama-local-model-request-knobs)
 - [Thinking control: `/thinking`, desktop states, and adding a preset without a release](content/thinking-control.md)
+- [Routines and named inputs: `/call`, `/start`, and typed params](content/routines-and-inputs.md)
+- [`/budget` report, prices, labels and caps](content/budget.md)
+- [Permissions, approval tickets and `/permission doctor`](content/permissions-and-approvals.md)

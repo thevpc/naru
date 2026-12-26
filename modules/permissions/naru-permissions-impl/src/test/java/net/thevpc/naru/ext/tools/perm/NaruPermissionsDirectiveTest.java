@@ -132,6 +132,24 @@ public class NaruPermissionsDirectiveTest {
     }
 
     @Test
+    public void doctorReportsCoverageAndRecentDenials() {
+        NaruSessionImpl s = NaruPermissionsTestSupport.session();
+        s.registry().registerSessionExtension(new NaruPermissionsExtension());
+        NaruTask task = NaruPermissionsTestSupport.task(s);
+
+        run(task, "add deny-echo --type=tool --pattern=echo --actions=call --effect=deny");
+        run(task, "check --type=tool --resource=echo --action=call");
+
+        NaruStmtResult doctor = run(task, "doctor");
+        assertEquals(0, doctor.exitCode());
+        String out = String.valueOf(doctor.successValue());
+        assertTrue(out.contains("recent denials: 1"), out);
+        assertTrue(out.contains("tool echo"), out);
+        assertTrue(out.contains("deny-echo"), out);
+        assertTrue(out.contains("unconfigured domains:") && out.contains("file"), out);
+    }
+
+    @Test
     public void listAndRemoveReportMissingRules() {
         NaruSessionImpl s = NaruPermissionsTestSupport.session();
         NaruTask task = NaruPermissionsTestSupport.task(s);

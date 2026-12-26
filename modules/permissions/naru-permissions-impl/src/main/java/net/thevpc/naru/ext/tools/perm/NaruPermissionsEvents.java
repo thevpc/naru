@@ -8,11 +8,11 @@ package net.thevpc.naru.ext.tools.perm;
  * its own denials with {@code /on perm.denied} without knowing which tool
  * produced them.
  *
- * <p>{@code GRANT}, {@code REVOKE} and {@code DEFAULT} are now delivered to
+ * <p>{@code GRANT}, {@code REVOKE} and {@code DEFAULT} are delivered to
  * {@link NaruPermissionsExtension}, which turns them into policy edits; fire one
  * with {@code /fire perm.grant id=… type=file pattern=src/** actions=r,w}.
- * {@code POLICY_LOADED} and {@code DENIED} are declared for hosts and future
- * reactions and are not yet fired.
+ * {@code POLICY_LOADED} is fired after the project rules are loaded or reloaded,
+ * and {@code DENIED} is fired for every non-allowed decision (audit stream).
  */
 public final class NaruPermissionsEvents {
 

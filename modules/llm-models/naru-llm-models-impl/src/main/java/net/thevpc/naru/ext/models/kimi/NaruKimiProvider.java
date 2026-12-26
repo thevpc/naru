@@ -49,11 +49,10 @@ public class NaruKimiProvider extends AbstractOpenAICompatProvider {
         boolean tools = true;
         boolean thinking = modelName.contains("kimi-k2"); // Kimi K2 series has thinking capabilities
         boolean embedding = false;
-        long contextLength = 32768L; // 32K default
+        long contextLength = 131072L; // 128K default for current Moonshot chat models
         if (modelName.contains("kimi-k2")) {
             contextLength = 262144L; // 256K for Kimi K2 (as seen in Groq provider)
         }
-        // TODO: adjust per model as needed
         return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength,
                 NaruCachingMode.AUTOMATIC_PREFIX);
     }

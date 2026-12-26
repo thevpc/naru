@@ -6,8 +6,12 @@ import net.thevpc.nuts.text.NMsg;
 import net.thevpc.nuts.util.NIllegalArgumentException;
 import net.thevpc.nuts.util.NOptional;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The durable state of NARU sessions, as logical records.
@@ -42,43 +46,121 @@ import java.util.List;
 public interface NaruSessionStore extends AutoCloseable {
 
     /**
-     * Query one task's durable message records. Stores with separate message records should
-     * override this method to read only the requested page; the fallback keeps older store
-     * implementations source compatible.
+     * Query one task's durable message records in history-position order. Stores with separate
+     * message records should override this method to read only the requested page; the fallback
+     * keeps older store implementations source compatible.
      */
     default NaruMessagePage queryMessages(String uuid, NaruSessionScope scope, long taskId,
                                            NaruMessageQuery query) {
         NaruTaskState state = loadTask(uuid, scope, taskId).orNull();
         if (state == null) return new NaruMessagePage(List.of(), null, null, false);
-        List<NaruStoredMessage> all = new java.util.ArrayList<>();
-        for (int i = 0; i < state.historyIds().size() && i < state.history().size(); i++) {
-            NaruMessage message = state.history().get(i);
+        NaruMessageStoreState meta = NaruMessageStoreState.of(loadMessageStoreState(uuid, scope, taskId));
+        List<String> ids = state.historyIds();
+        List<NaruMessage> history = state.history();
+        List<NaruStoredMessage> ordered = new ArrayList<>();
+        if (!ids.isEmpty() && ids.size() == history.size()) {
+            for (int i = 0; i < ids.size(); i++) {
+                ordered.add(stored(ids.get(i), history.get(i), meta));
+            }
+        } else if (ids.isEmpty()) {
+            // legacy inline history has no ids yet: stable synthetic positions let paging work
+            for (int i = 0; i < history.size(); i++) {
+                String id = "legacy-" + (i + 1);
+                ordered.add(new NaruStoredMessage(id, i + 1L, history.get(i), meta.createdAt(id)));
+            }
+        } else {
+            for (int i = 0; i < ids.size() && i < history.size(); i++) {
+                ordered.add(stored(ids.get(i), history.get(i), meta));
+            }
+        }
+        return page(ordered, query, meta);
+    }
+
+    private static NaruStoredMessage stored(String id, NaruMessage message, NaruMessageStoreState meta) {
+        return new NaruStoredMessage(id, meta.sequenceFor(id), message, meta.createdAt(id));
+    }
+
+    private static NaruMessagePage page(List<NaruStoredMessage> ordered, NaruMessageQuery query,
+                                        NaruMessageStoreState meta) {
+        boolean backward = query.direction() == NaruMessageQueryDirection.BACKWARD;
+        int start = backward ? ordered.size() - 1 : 0;
+        int step = backward ? -1 : 1;
+        int cursorIndex = -1;
+        if (query.cursor() != null) {
+            for (int i = 0; i < ordered.size(); i++) {
+                if (ordered.get(i).id().equals(query.cursor())) {
+                    cursorIndex = i;
+                    break;
+                }
+            }
+        }
+        long fallbackCursorSeq = query.cursor() == null ? Long.MIN_VALUE : meta.sequenceFor(query.cursor());
+        if (query.cursor() != null && cursorIndex >= 0) {
+            start = cursorIndex + step;
+        }
+        List<NaruStoredMessage> selected = new ArrayList<>();
+        boolean more = false;
+        for (int i = start; i >= 0 && i < ordered.size(); i += step) {
+            NaruStoredMessage item = ordered.get(i);
+            if (query.cursor() != null && cursorIndex < 0) {
+                // cursor message was removed: resume by immutable creation sequence
+                long seq = item.creationSequence();
+                if (!backward ? seq <= fallbackCursorSeq : seq >= fallbackCursorSeq) continue;
+            }
+            NaruMessage message = item.message();
+            if (message == null) continue;
             if (!query.roles().isEmpty() && !query.roles().contains(message.getRole())) continue;
-            String id = state.historyIds().get(i);
-            all.add(new NaruStoredMessage(id, sequence(id), message));
-        }
-        all.sort(java.util.Comparator.comparingLong(NaruStoredMessage::creationSequence));
-        if (query.direction() == NaruMessageQueryDirection.BACKWARD) java.util.Collections.reverse(all);
-        long cursor = query.cursor() == null ? Long.MIN_VALUE : sequence(query.cursor());
-        List<NaruStoredMessage> selected = new java.util.ArrayList<>();
-        for (NaruStoredMessage item : all) {
-            if (query.cursor() != null && (query.direction() == NaruMessageQueryDirection.FORWARD
-                    ? item.creationSequence() <= cursor : item.creationSequence() >= cursor)) continue;
+            if (!query.acceptsInstant(item.createdAt())) continue;
+            if (selected.size() == query.limit()) {
+                more = true;
+                break;
+            }
             selected.add(item);
-            if (selected.size() > query.limit()) break;
         }
-        boolean more = selected.size() > query.limit();
-        if (more) selected.remove(selected.size() - 1);
-        String next = selected.isEmpty() ? null : selected.get(selected.size() - 1).id();
+        String next = more && !selected.isEmpty() ? selected.get(selected.size() - 1).id() : null;
         String previous = selected.isEmpty() ? null : selected.get(0).id();
         return new NaruMessagePage(selected, next, previous, more);
+    }
+
+    /**
+     * Optional durable sidecar state for a task's message store (creation timestamps, immutable
+     * creation sequences and idempotency-key bindings). Backends normally override these two
+     * methods with a real sidecar record; the default keeps the state in the task skeleton so an
+     * older store still gets functional behavior without a schema change.
+     */
+    default NElement loadMessageStoreState(String uuid, NaruSessionScope scope, long taskId) {
+        NaruTaskState state = loadTaskSkeleton(uuid, scope, taskId).orNull();
+        if (state == null || state.skeleton() == null || !state.skeleton().isAnyObject()) {
+            return null;
+        }
+        return state.skeleton().asObject().get().get("messageStoreState").orNull();
+    }
+
+    default void saveMessageStoreState(String uuid, NaruSessionScope scope, long taskId, NElement state) {
+        NaruTaskState stored = loadTask(uuid, scope, taskId).orNull();
+        if (stored == null) {
+            return;
+        }
+        net.thevpc.nuts.elem.NObjectElementBuilder b = net.thevpc.nuts.elem.NObjectElementBuilder.of();
+        for (NElement child : stored.skeleton().asObject().get().children()) {
+            if (child.isNamedPair()) {
+                String key = child.asPair().get().key().asStringValue().orNull();
+                if (!"messageStoreState".equals(key)) {
+                    b.add(child.asPair().get());
+                }
+            }
+        }
+        if (state != null) {
+            b.set("messageStoreState", state);
+        }
+        saveTask(uuid, scope, NaruTaskState.of(taskId, b.build(), stored.historyIds(), stored.history()));
     }
 
     /** Hierarchical view of this session's task records. Existing flat APIs remain supported. */
     default NaruTaskStore tasks(String uuid, NaruSessionScope scope) {
         NaruSessionStore owner = this;
         return new NaruTaskStore() {
-            private final java.util.Map<Long, NaruMessageStore> messageStores = new java.util.HashMap<>();
+            private final Map<Long, NaruMessageStore> messageStores = new java.util.HashMap<>();
             public List<Long> list() { return owner.taskIds(uuid, scope); }
             public NOptional<NaruTaskState> load(long id) { return owner.loadTask(uuid, scope, id); }
             public NOptional<NaruTaskState> loadSkeleton(long id) { return owner.loadTaskSkeleton(uuid, scope, id); }
@@ -89,42 +171,97 @@ public interface NaruSessionStore extends AutoCloseable {
                     private NaruTaskState state() {
                         return owner.loadTask(uuid, scope, id).orNull();
                     }
-                    private NaruStoredMessage wrap(String messageId, net.thevpc.naru.api.model.NaruMessage message) {
-                        return new NaruStoredMessage(messageId, sequence(messageId), message);
+                    private NaruMessageStoreState meta() {
+                        return NaruMessageStoreState.of(owner.loadMessageStoreState(uuid, scope, id));
                     }
-                    public synchronized NaruStoredMessage append(net.thevpc.naru.api.model.NaruMessage message, String key) {
+                    private NaruStoredMessage existingForKey(NaruMessageStoreState meta, String key) {
+                        if (key == null) return null;
+                        String existingId = meta.idForKey(key);
+                        if (existingId == null) return null;
                         NaruTaskState s = state();
-                        java.util.List<net.thevpc.naru.api.model.NaruMessage> history = s == null
-                                ? new java.util.ArrayList<>() : new java.util.ArrayList<>(s.history());
-                        history.add(message);
-                        NaruHistorySave saved = owner.saveHistory(uuid, scope, id, history);
-                        return wrap(saved.ids().get(saved.ids().size() - 1), message);
+                        if (s != null) {
+                            int index = s.historyIds().indexOf(existingId);
+                            if (index >= 0 && index < s.history().size()) {
+                                return new NaruStoredMessage(existingId, meta.sequenceFor(existingId),
+                                        s.history().get(index), meta.createdAt(existingId));
+                            }
+                        }
+                        meta.remove(existingId);
+                        owner.saveMessageStoreState(uuid, scope, id, meta.toElement());
+                        return null;
                     }
-                    public synchronized NaruStoredMessage insertAfter(String messageId,
-                            net.thevpc.naru.api.model.NaruMessage message, String key) {
+                    private NElement skeletonOf(NaruTaskState s) {
+                        if (s != null && s.skeleton() != null) {
+                            return NaruTaskState.withoutHistory(s.skeleton());
+                        }
+                        return net.thevpc.nuts.elem.NObjectElementBuilder.of()
+                                .set("id", id)
+                                .set("name", "task-" + id)
+                                .build();
+                    }
+                    public synchronized NaruStoredMessage append(NaruMessage message, String key) {
+                        NaruMessageStoreState meta = meta();
+                        NaruStoredMessage same = existingForKey(meta, key);
+                        if (same != null) return same;
+                        NaruTaskState s = state();
+                        List<String> oldIds = s == null ? List.of() : List.copyOf(s.historyIds());
+                        List<String> ids = owner.appendHistory(uuid, scope, id, skeletonOf(s), oldIds, List.of(message));
+                        String newId = ids.get(ids.size() - 1);
+                        NaruMessageStoreState latest = meta();
+                        long seq = latest.storedSequence(newId) != null
+                                ? latest.sequenceFor(newId) : latest.nextSequence(ids);
+                        Instant now = latest.createdAt(newId) == null ? Instant.now() : latest.createdAt(newId);
+                        latest.recordCreated(newId, now, seq);
+                        latest.bindKey(key, newId);
+                        owner.saveMessageStoreState(uuid, scope, id, latest.toElement());
+                        return new NaruStoredMessage(newId, seq, message, now);
+                    }
+                    public synchronized NaruStoredMessage insertAfter(String afterId,
+                            NaruMessage message, String key) {
+                        NaruMessageStoreState meta = meta();
+                        NaruStoredMessage same = existingForKey(meta, key);
+                        if (same != null) return same;
                         NaruTaskState s = state();
                         if (s == null) throw new IllegalArgumentException("unknown task " + id);
-                        java.util.List<net.thevpc.naru.api.model.NaruMessage> history = new java.util.ArrayList<>(s.history());
-                        int index = s.historyIds().indexOf(messageId);
-                        if (index < 0) throw new IllegalArgumentException("unknown message " + messageId);
-                        history.add(index + 1, message);
-                        NaruHistorySave saved = owner.saveHistory(uuid, scope, id, history);
-                        return wrap(saved.ids().get(index + 1), message);
+                        int index = s.historyIds().indexOf(afterId);
+                        if (index < 0) throw new IllegalArgumentException("unknown message " + afterId);
+                        List<String> oldIds = List.copyOf(s.historyIds());
+                        NElement skeleton = skeletonOf(s);
+                        List<String> appendedIds = owner.appendHistory(uuid, scope, id, skeleton,
+                                oldIds, List.of(message));
+                        String newId = appendedIds.get(appendedIds.size() - 1);
+                        List<String> reordered = new ArrayList<>(oldIds);
+                        reordered.add(index + 1, newId);
+                        owner.saveTaskSkeleton(uuid, scope, NaruTaskState.of(id, skeleton, reordered, List.of()));
+                        NaruMessageStoreState latest = meta();
+                        long seq = latest.storedSequence(newId) != null
+                                ? latest.sequenceFor(newId) : latest.nextSequence(reordered);
+                        Instant now = latest.createdAt(newId) == null ? Instant.now() : latest.createdAt(newId);
+                        latest.recordCreated(newId, now, seq);
+                        latest.bindKey(key, newId);
+                        owner.saveMessageStoreState(uuid, scope, id, latest.toElement());
+                        return new NaruStoredMessage(newId, seq, message, now);
                     }
-                    public synchronized void delete(java.util.List<String> ids) {
+                    public synchronized void delete(List<String> ids) {
                         NaruTaskState s = state();
                         if (s == null) return;
-                        java.util.List<net.thevpc.naru.api.model.NaruMessage> history = new java.util.ArrayList<>();
-                        for (int i = 0; i < s.historyIds().size(); i++) {
+                        List<NaruMessage> history = new ArrayList<>();
+                        for (int i = 0; i < s.historyIds().size() && i < s.history().size(); i++) {
                             if (!ids.contains(s.historyIds().get(i))) history.add(s.history().get(i));
                         }
                         owner.saveHistory(uuid, scope, id, history);
+                        NaruMessageStoreState meta = meta();
+                        for (String removed : ids) meta.remove(removed);
+                        owner.saveMessageStoreState(uuid, scope, id, meta.toElement());
                     }
-                    public synchronized java.util.List<NaruStoredMessage> get(java.util.List<String> ids) {
+                    public synchronized List<NaruStoredMessage> get(List<String> ids) {
                         NaruTaskState s = state();
-                        java.util.List<NaruStoredMessage> out = new java.util.ArrayList<>();
-                        if (s != null) for (int i = 0; i < s.historyIds().size(); i++) {
-                            if (ids.contains(s.historyIds().get(i))) out.add(wrap(s.historyIds().get(i), s.history().get(i)));
+                        List<NaruStoredMessage> out = new ArrayList<>();
+                        if (s == null) return out;
+                        NaruMessageStoreState meta = meta();
+                        for (int i = 0; i < s.historyIds().size() && i < s.history().size(); i++) {
+                            String mid = s.historyIds().get(i);
+                            if (ids.contains(mid)) out.add(stored(mid, s.history().get(i), meta));
                         }
                         return out;
                     }
@@ -142,7 +279,7 @@ public interface NaruSessionStore extends AutoCloseable {
     }
 
     private static long sequence(String id) {
-        try { return Long.parseLong(id); } catch (RuntimeException ignored) { return id.hashCode() & 0x7fffffffL; }
+        return NaruMessageStoreState.defaultSequence(id);
     }
 
     private static long parseCursor(String cursor) {
@@ -406,7 +543,20 @@ public interface NaruSessionStore extends AutoCloseable {
                                        List<String> storedIds, List<NaruMessage> appended) {
         List<NaruMessage> all = new ArrayList<>(loadHistory(uuid, scope, taskId));
         all.addAll(appended);
-        return saveTaskAndGetHistoryIds(uuid, scope, NaruTaskState.of(taskId, skeleton, List.of(), all));
+        List<String> before = loadTask(uuid, scope, taskId).map(NaruTaskState::historyIds).orElse(List.of());
+        List<String> ids = saveTaskAndGetHistoryIds(uuid, scope, NaruTaskState.of(taskId, skeleton, List.of(), all));
+        NaruMessageStoreState meta = NaruMessageStoreState.of(loadMessageStoreState(uuid, scope, taskId));
+        Instant now = Instant.now();
+        long nextSeq = meta.nextSequence(ids);
+        boolean changed = false;
+        for (String id : ids) {
+            if (!before.contains(id) && meta.storedSequence(id) == null) {
+                meta.recordCreated(id, now, nextSeq++);
+                changed = true;
+            }
+        }
+        if (changed) saveMessageStoreState(uuid, scope, taskId, meta.toElement());
+        return ids;
     }
 
     /**

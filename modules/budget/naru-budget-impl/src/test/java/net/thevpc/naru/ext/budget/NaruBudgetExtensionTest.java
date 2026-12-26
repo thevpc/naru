@@ -134,6 +134,40 @@ public class NaruBudgetExtensionTest {
     }
 
     @Test
+    public void spendInsideACalledRoutineIsAttributedToTheRoutine() {
+        NaruSessionImpl session = newSession("routine");
+        NaruBudgetService svc = NaruBudgetExtension.budget(session);
+        net.thevpc.naru.api.task.NaruTask task = session.newTask(
+                net.thevpc.naru.api.task.NaruTaskSpec.of().name("main"));
+        net.thevpc.naru.api.routine.NaruRoutine routine = session.routine("review", task, true)
+                .orElseThrow(() -> new AssertionError("routine should be created"));
+        routine.putLine(10, "/help");
+        task.setLabel("routine", "spoofed");
+        task.pushFrame("review", false);
+
+        session.reportModelCallUsage(task, MODEL_A, 40, 4, -1, -1, java.util.Map.of(),
+                NDuration.ofMillis(5));
+
+        NaruTokenTransaction tx = svc.findTransactions(
+                new DefaultNaruBudgetStoreQuery().whereModel(MODEL_A)).get(0);
+        Assertions.assertEquals("review", tx.getLabels().asMap().get("routine"),
+                "the active routine is stamped as a built-in label");
+        Assertions.assertEquals(String.valueOf(task.id()), tx.getLabels().asMap().get("task-id"));
+        Assertions.assertEquals("main", tx.getLabels().asMap().get("task-name"),
+                "routine attribution must not replace the task identity");
+
+        // Capping on the routine label sees only that routine's calls, not the
+        // enclosing task's other calls (the null-task call below has no routine).
+        session.reportModelCallUsage(null, MODEL_A, 10, 1, -1, -1, java.util.Map.of(),
+                NDuration.ofMillis(5));
+        svc.setCap(new NaruBudgetCap("review-only", 100, 80,
+                java.util.Map.of("routine", "review")));
+        List<NaruBudgetCapStatus> statuses = svc.capStatuses(task);
+        Assertions.assertEquals(1, statuses.size());
+        Assertions.assertEquals(44, statuses.get(0).usedTokens());
+    }
+
+    @Test
     public void providerRateLimitsAreRecordedAndReplacedPerProvider() {
         NaruSessionImpl session = newSession("ratelimits");
         NaruBudgetService svc = NaruBudgetExtension.budget(session);

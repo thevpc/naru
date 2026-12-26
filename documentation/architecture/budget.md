@@ -43,10 +43,13 @@ single project-level transaction log (see §4); a level narrows it:
 
 A transaction is stamped at track time with the built-in labels `provider`,
 `model`, `session`, `user`, and for task-scoped calls `task-id`, `task-name` and
-`task-path`. `task-path` is the ancestor ids joined by `/`
-(`1/4/9`), so a subtree is "any transaction whose `task-path` contains the id as
-a component". Keys are never prefixed or renamed, so any label key is a valid
-grouping key.
+`task-path`. When a `call`ed routine is running, the top task frame also stamps
+`routine=<name>`, so spend inside a routine can be grouped separately while the
+enclosing `task-id` / `task-name` stay intact. `task-path` is the ancestor ids
+joined by `/` (`1/4/9`), so a subtree is "any transaction whose `task-path`
+contains the id as a component". Keys are never prefixed or renamed, so any
+label key is a valid grouping key; built-in dimensions always win over user
+labels of the same name, both in the transaction and in cap applicability.
 
 ## 3. Grouping
 

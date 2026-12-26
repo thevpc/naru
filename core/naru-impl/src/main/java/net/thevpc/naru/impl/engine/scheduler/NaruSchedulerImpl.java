@@ -10,6 +10,7 @@ import net.thevpc.naru.api.scheduler.*;
 import net.thevpc.naru.api.stmt.NaruStatement;
 import net.thevpc.naru.impl.engine.NaruSessionImpl;
 import net.thevpc.nuts.text.NMsg;
+import net.thevpc.nuts.time.NDuration;
 import net.thevpc.nuts.util.NCancelException;
 
 import java.util.*;
@@ -58,6 +59,8 @@ public class NaruSchedulerImpl implements NaruScheduler {
     private volatile boolean runningBlockedDrain;
     private volatile NaruSchedulerStatus schedulerStatus;
     private volatile boolean held;
+    /** Wakes tasks that are sleeping; created lazily and owned by this scheduler. */
+    private ScheduledExecutorService sleepScheduler;
 
     // thread that currently owns the stopped world (guarded by holdLock). The
     // stop-the-world executor is a cached pool, so two actions could otherwise
@@ -95,7 +98,65 @@ public class NaruSchedulerImpl implements NaruScheduler {
     @Override
     public void start() {
         schedulerStatus = NaruSchedulerStatus.RUNNING;
+        ensureSleepScheduler();
         _ensureThreads();
+    }
+
+    private synchronized ScheduledExecutorService ensureSleepScheduler() {
+        if (sleepScheduler == null || sleepScheduler.isShutdown()) {
+            sleepScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "naru-session[" + System.identityHashCode(session) + "]-sleep");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return sleepScheduler;
+    }
+
+    /**
+     * Park a running task until {@code duration} elapses without holding a worker
+     * thread. The task is marked {@link NaruTaskStatus#BLOCKED_ON_EVENT}: it is
+     * waiting, its tick has ended, and a stop-the-world save/hibernate is not
+     * blocked by a mere sleep. The timer re-queues it unless it was killed or the
+     * session began shutting down.
+     */
+    public void sleep(NaruTask task, NDuration duration) {
+        if (task == null) {
+            return;
+        }
+        long millis = duration == null ? 0L : Math.max(0L, duration.toMillis());
+        if (millis <= 0L) {
+            return;
+        }
+        NaruTaskStatus current = task.status();
+        if (current != NaruTaskStatus.READY && current != NaruTaskStatus.RUNNING) {
+            return;
+        }
+        ((NaruTaskSchedulerView) task).status(NaruTaskStatus.BLOCKED_ON_EVENT);
+        try {
+            ensureSleepScheduler().schedule(() -> wakeFromSleep(task), millis, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ex) {
+            // scheduler shut down between the status change and scheduling
+            if (task.status() == NaruTaskStatus.BLOCKED_ON_EVENT) {
+                ((NaruTaskSchedulerView) task).status(NaruTaskStatus.READY);
+                if (!task.isHeld()) {
+                    enqueue(task);
+                }
+            }
+        }
+    }
+
+    private void wakeFromSleep(NaruTask task) {
+        if (shutdownRequested || stopped) {
+            return;
+        }
+        if (task.status() != NaruTaskStatus.BLOCKED_ON_EVENT) {
+            return;
+        }
+        ((NaruTaskSchedulerView) task).status(NaruTaskStatus.READY);
+        if (!task.isHeld()) {
+            enqueue(task);
+        }
     }
 
     private void _ensureThreads() {
@@ -171,6 +232,12 @@ public class NaruSchedulerImpl implements NaruScheduler {
     public void shutdown() {
         shutdownRequested = true;
         schedulerStatus = NaruSchedulerStatus.STOPPING;
+        synchronized (this) {
+            if (sleepScheduler != null) {
+                sleepScheduler.shutdownNow();
+                sleepScheduler = null;
+            }
+        }
         // unblock idle workers so they see shutdownRequested and exit
         int schedulerThreadCount = ((NaruSessionImpl) session).getSchedulerThreadCount();
         for (int i = 0; i < schedulerThreadCount; i++) {

@@ -36,6 +36,24 @@ public interface NaruCachePlanView {
     NaruCachingMode mode();
 
     /**
+     * For {@link NaruCachingMode#EXPLICIT_RESOURCE}, the provider-side resource id
+     * that covers the leading segments of this request, or {@code null} when no
+     * usable resource exists. Serializers that reference the resource emit this
+     * id and omit the content it already knows.
+     */
+    default String cachedResourceId() {
+        return null;
+    }
+
+    /**
+     * Number of leading segments covered by {@link #cachedResourceId()}. Zero
+     * when no resource is in use.
+     */
+    default int cachedPrefixSegmentCount() {
+        return 0;
+    }
+
+    /**
      * The plan used when a request carries no segmentation, or when the
      * provider has no caching support. Everything is a miss, so a serializer
      * that ignores it entirely produces the same body as before.

@@ -155,9 +155,9 @@ public class NaruBudgetExtension implements NaruSessionExtension, NaruSessionUsa
      * billed like any other completion but belongs to no conversation turn, so the only
      * thing that can distinguish it in a report is a label carried on the call.
      *
-     * <p>TODO: per-routine attribution. A {@code call}ed routine has no label of its
-     * own, so its spend is attributed to the enclosing task. A {@code routine} label
-     * taken from the top routine frame is the intended later addition.
+     * <p>When a {@code call}ed routine is running, its name is stamped as the
+     * {@code routine} label from the top task frame, so its spend can be separated
+     * from the enclosing task without changing the task identity itself.
      */
     private static Labels buildLabels(NaruTask task, NaruModelConfig model, String sessionId, String userId,
                                       Map<String, String> callLabels) {
@@ -184,6 +184,11 @@ public class NaruBudgetExtension implements NaruSessionExtension, NaruSessionUsa
                 b.add("task-name", tname);
             }
             b.add("task-path", taskPath(task));
+            net.thevpc.naru.api.routine.NaruTaskFrame frame = task.peekFrame();
+            String routine = frame == null ? null : NStringUtils.stripToNull(frame.runningRoutine());
+            if (routine != null) {
+                b.add("routine", routine);
+            }
         }
         Map<String, String> builtin = b.build().asMap();
         Labels.Builder all = Labels.builder();

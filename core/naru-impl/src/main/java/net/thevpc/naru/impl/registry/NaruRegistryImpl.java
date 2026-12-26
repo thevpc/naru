@@ -196,6 +196,7 @@ public class NaruRegistryImpl implements NaruRegistry {
     }
 
     public NOptional<NaruTool> findTool(String name) {
+        ensureLazyToolsetsOpen();
         for (NaruToolset a : activeToolsets) {
             for (NaruTool tool : a.tools()) {
                 if (toolFilter == null || toolFilter.test(tool)) {
@@ -209,6 +210,7 @@ public class NaruRegistryImpl implements NaruRegistry {
     }
 
     public Map<String, NaruTool> tools() {
+        ensureLazyToolsetsOpen();
         Map<String, NaruTool> all = new LinkedHashMap<>();
         for (NaruToolset a : activeToolsets) {
             for (NaruTool tool : a.tools()) {
@@ -245,6 +247,39 @@ public class NaruRegistryImpl implements NaruRegistry {
      * Closes the toolsets this registry opened, and only those: a toolset that was never opened
      * has nothing to release. A failing close is reported rather than swallowed.
      */
+    /**
+     * Opens restartable toolsets skipped during a resumed start on first tool lookup. A toolset
+     * that is already open, pinned, or not yet started is untouched.
+     */
+    private void ensureLazyToolsetsOpen() {
+        if (session == null || !session.isRunning()) return;
+        for (NaruToolset toolset : activeToolsets) {
+            if (!openedToolsets.contains(toolset)) {
+                openToolset(toolset);
+            }
+        }
+    }
+
+    /**
+     * Reopens pinned toolsets on wake. Restartable toolsets are left for
+     * {@link #ensureLazyToolsetsOpen()} so an idle activation does not pay for every remote MCP
+     * server it may never call.
+     */
+    @Override
+    public void resumeToolsets() {
+        try {
+            for (NaruToolset toolset : activeToolsets) {
+                if (toolset.hibernationPolicy() == net.thevpc.naru.api.registry.NaruHibernationPolicy.RESTARTABLE) {
+                    continue;
+                }
+                openToolset(toolset);
+            }
+        } catch (RuntimeException | Error ex) {
+            closeToolsets();
+            throw ex;
+        }
+    }
+
     @Override
     public void closeToolsets() {
         for (NaruToolset toolset : activeToolsets) {

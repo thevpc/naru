@@ -1,5 +1,6 @@
 package net.thevpc.naru.impl.engine;
 
+import net.thevpc.naru.api.access.NaruAccessDeniedException;
 import net.thevpc.naru.api.access.NaruAccessEffect;
 import net.thevpc.naru.api.access.NaruAction;
 import net.thevpc.naru.api.access.NaruActor;
@@ -8,6 +9,9 @@ import net.thevpc.naru.api.access.NaruPermissionRule;
 import net.thevpc.naru.api.access.NaruResourceType;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruWorkspace;
+import net.thevpc.naru.api.model.NaruMessage;
+import net.thevpc.naru.api.model.NaruModelConfig;
+import net.thevpc.naru.api.model.NaruModelRequest;
 import net.thevpc.naru.api.model.NaruToolDefinition;
 import net.thevpc.naru.api.registry.NaruDirective;
 import net.thevpc.naru.api.registry.NaruDirectiveCallContext;
@@ -37,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -183,6 +188,35 @@ public class NaruAccessEnforcementTest {
         String denied = s.registry().dispatch("echo_tool", Map.of(), agentTask);
         assertTrue(denied.startsWith("ERROR: permission denied"), denied);
         assertFalse(tool.ran.get());
+    }
+
+    @Test
+    public void deniedModelCallIsBlockedBeforeTransport() {
+        NaruSession s = session();
+        s.accessPolicy().putRule(new NaruPermissionRule()
+                .id("deny-model")
+                .resourceType(NaruResourceType.MODEL)
+                .patterns("stub/*")
+                .actions(NaruAction.CALL)
+                .effect(NaruAccessEffect.DENY));
+
+        NaruTask task = s.newTask(NaruTaskSpec.of());
+        NaruAccessDeniedException denied = assertThrows(NaruAccessDeniedException.class,
+                () -> task.chat(new NaruModelConfig("stub", "m"),
+                        new NaruModelRequest(List.of(NaruMessage.user("hi")), List.of(), Map.of())));
+        assertEquals("deny-model", denied.decision().matchedRule().get().id());
+    }
+
+    @Test
+    public void modelCallIsAllowedWhenNoRuleMatches() {
+        NaruSession s = session();
+        NaruTask task = s.newTask(NaruTaskSpec.of());
+        // no rule and no provider: if policy let it through, the failure is the missing
+        // protocol rather than an access denial
+        RuntimeException error = assertThrows(RuntimeException.class,
+                () -> task.chat(new NaruModelConfig("stub", "m"),
+                        new NaruModelRequest(List.of(NaruMessage.user("hi")), List.of(), Map.of())));
+        assertFalse(error instanceof NaruAccessDeniedException, String.valueOf(error));
     }
 
     private static boolean hasTool(List<NaruToolDefinition> defs, String name) {

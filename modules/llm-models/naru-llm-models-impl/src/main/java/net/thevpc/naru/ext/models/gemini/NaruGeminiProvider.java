@@ -92,10 +92,11 @@ public class NaruGeminiProvider extends AbstractOpenAICompatProvider {
         boolean thinking = modelName.contains("pro");
         String lower = modelName == null ? "" : modelName.toLowerCase(java.util.Locale.ROOT);
         boolean embedding = lower.contains("embed");
-        long contextLength = 1048576L; // 1M tokens standard fallback for Flash lines
-
-        if (modelName.contains("1.5-pro") || modelName.contains("2.5-pro")) {
-            contextLength = 2097152L; // 2M tokens context window for Pro tiers
+        long contextLength = 1048576L; // 1M tokens standard for current Flash and 2.x Pro lines
+        if (modelName.contains("1.5-pro")) {
+            contextLength = 2097152L; // legacy 1.5 Pro exposed a 2M-token window
+        } else if (embedding) {
+            contextLength = 2048L; // embedding input limit
         }
 
         return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength,

@@ -163,7 +163,7 @@ rate limits (unchanged section)
 ## 5. Defaults chosen for still-open points (implement, then report)
 
 1. Level name is `project` (alternative under consideration: `workspace`). Keep it a single constant/enum so a rename is cheap.
-2. Per-routine attribution inside a task for `call`ed routines is **not** implemented (a `routine` label from the top frame is a possible later addition). Leave a TODO.
+2. Per-routine attribution inside a task for `call`ed routines: **implemented** as the built-in `routine` label taken from the top task frame (see `documentation/architecture/budget.md`).
 3. Default report scope = current session.
 4. Agent-level hook: if the extension SPI has no hook for an owner that outlives sessions, add the minimum core hook and report it, because the global store and price table need that owner.
 5. Whether `NaruSpending.thinking` is removed or kept inert: remove it if nothing else consumes it, otherwise leave it and note it.

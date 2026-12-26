@@ -24,6 +24,12 @@ public class NaruReadlineStmt extends NaruStatement implements Cloneable{
 
     @Override
     public void exec(NaruTask task) {
+        // Input from the prompt is the human owner's, even when the task runs as an
+        // agent: stamping the readline and the statements it parses keeps policy
+        // checks on what the user types speaking for the user.
+        if (creatorActor == null && task.session() != null) {
+            creatorActor(task.session().userActor());
+        }
 
         if (!runtimeWaiting) {
             // A restored task comes back with the runtime flag lost, so this same statement
@@ -64,6 +70,10 @@ public class NaruReadlineStmt extends NaruStatement implements Cloneable{
         return a;
     }
 
+    private net.thevpc.naru.api.access.NaruActor readlineActor(NaruTask task) {
+        return task != null && task.session() != null ? task.session().userActor() : creatorActor;
+    }
+
     private void applyLine(NaruTask task, String line) {
         switch (task.inputMode()) {
             case LINE: {
@@ -76,7 +86,7 @@ public class NaruReadlineStmt extends NaruStatement implements Cloneable{
                 task.inputBuffer("");
                 NaruStatement stmt = task.parseStatement(sb.toString()).orNull();
                 if (stmt != null) {
-                    task.addStatement(stmt);
+                    task.addStatement(stmt.creatorActor(readlineActor(task)));
                 }
                 task.defaultAdvance(this);
                 break;
@@ -89,7 +99,7 @@ public class NaruReadlineStmt extends NaruStatement implements Cloneable{
                     task.inputBuffer("");
                     NaruStatement stmt = task.parseStatement(b).orNull();
                     if (stmt != null) {
-                        task.addStatement(stmt);
+                        task.addStatement(stmt.creatorActor(readlineActor(task)));
                     }
                 }else {
                     StringBuilder sb = new StringBuilder();

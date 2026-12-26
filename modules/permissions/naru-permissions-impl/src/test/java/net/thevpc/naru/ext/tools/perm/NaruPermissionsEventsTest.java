@@ -1,7 +1,9 @@
 package net.thevpc.naru.ext.tools.perm;
 
 import net.thevpc.naru.api.access.NaruAccessEffect;
+import net.thevpc.naru.api.access.NaruAction;
 import net.thevpc.naru.api.access.NaruPermissionRule;
+import net.thevpc.naru.api.access.NaruResource;
 import net.thevpc.naru.api.access.NaruResourceType;
 import net.thevpc.naru.impl.engine.NaruSessionImpl;
 import net.thevpc.nuts.Nuts;
@@ -76,6 +78,31 @@ public class NaruPermissionsEventsTest {
         s.fireEvent(NaruPermissionsEvents.DEFAULT, Map.of("effect", NElement.of("deny")));
 
         assertEquals(NaruAccessEffect.DENY, s.accessPolicy().defaultEffect());
+    }
+
+    @Test
+    public void deniedDecisionEmitsAuditEventAndIsKeptForDoctor() {
+        NaruSessionImpl s = NaruPermissionsTestSupport.session();
+        NaruPermissionsExtension ext = new NaruPermissionsExtension();
+        s.registry().registerSessionExtension(ext);
+        s.accessPolicy().putRule(new NaruPermissionRule()
+                .id("deny-echo")
+                .resourceType(NaruResourceType.TOOL)
+                .patterns("echo")
+                .actions(NaruAction.CALL)
+                .effect(NaruAccessEffect.DENY));
+
+        var decision = s.accessPolicy().check(
+                NaruResource.tool("echo", java.util.Set.of()),
+                NaruAction.CALL, s.userActor());
+        assertTrue(decision.effect() == NaruAccessEffect.DENY);
+
+        assertTrue(s.eventLog().scan(0, e -> NaruPermissionsEvents.DENIED.equals(e.name()))
+                        .stream().anyMatch(e -> "deny-echo".equals(
+                                e.payload("ruleId") == null ? null : e.payload("ruleId").asStringValue().orNull())),
+                "a denied check must append perm.denied with the responsible rule");
+        assertTrue(ext.recentDenials().stream().anyMatch(d -> "echo".equals(d.locator())
+                && "deny-echo".equals(d.ruleId())));
     }
 
     @Test

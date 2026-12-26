@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Timeout;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 
@@ -364,6 +365,110 @@ public class NaruFileSessionStoreTest {
         Assertions.assertTrue(store.delete("s1", NaruSessionScope.PRIVATE));
         Assertions.assertFalse(store.delete("s1", NaruSessionScope.PRIVATE), "deleting twice is not a deletion");
         Assertions.assertTrue(store.list().isEmpty());
+    }
+
+    // ---------------------------------------------------------------- message-store contract
+
+    @Test
+    public void appendAndInsertIdempotencyKeysBindAndSurviveReopen() {
+        givenSession("s1");
+        NaruMessageStore messages = store.tasks("s1", NaruSessionScope.PRIVATE).messages(1);
+        NaruStoredMessage first = messages.append(message("hello"), "key-1");
+        NaruStoredMessage again = messages.append(message("hello"), "key-1");
+        Assertions.assertEquals(first.id(), again.id(), "same key must return the original record");
+        Assertions.assertEquals(1, store.loadHistory("s1", NaruSessionScope.PRIVATE, 1).size(),
+                "a duplicate key must not append a second message");
+
+        NaruStoredMessage inserted = messages.insertAfter(first.id(), message("after"), "key-2");
+        NaruStoredMessage insertedAgain = messages.insertAfter(first.id(), message("after"), "key-2");
+        Assertions.assertEquals(inserted.id(), insertedAgain.id());
+        Assertions.assertEquals(2, store.loadHistory("s1", NaruSessionScope.PRIVATE, 1).size());
+        Assertions.assertEquals(List.of("hello", "after"),
+                texts(store.loadHistory("s1", NaruSessionScope.PRIVATE, 1)));
+
+        // reopening the store (as another process would) must know the key bindings and timestamps
+        NaruFileSessionStore reopened = new NaruFileSessionStore(
+                new NaruStoreConfig(projectDir, projectDir.resolve(".naru"), NaruSessionScope.PRIVATE));
+        NaruMessageStore reopenedMessages = reopened.tasks("s1", NaruSessionScope.PRIVATE).messages(1);
+        Assertions.assertEquals(first.id(), reopenedMessages.append(message("hello"), "key-1").id());
+        NaruMessagePage firstBack = reopenedMessages.query(NaruMessageQuery.first(10));
+        Assertions.assertEquals(2, firstBack.items().size());
+        Assertions.assertNotNull(firstBack.items().get(0).createdAt(), "creation time is persisted");
+        Assertions.assertNotNull(firstBack.items().get(0).message());
+    }
+
+    @Test
+    public void creationRangeFiltersApplyInHistoryOrder() throws Exception {
+        givenSession("s1");
+        NaruMessageStore messages = store.tasks("s1", NaruSessionScope.PRIVATE).messages(1);
+        NaruStoredMessage early = messages.append(message("early"), null);
+        Thread.sleep(3);
+        Instant split = Instant.now();
+        Thread.sleep(3);
+        NaruStoredMessage late = messages.append(message("late"), null);
+        Assertions.assertTrue(early.createdAt().isBefore(split));
+        Assertions.assertFalse(late.createdAt().isBefore(split));
+
+        NaruMessagePage from = messages.query(new NaruMessageQuery(null,
+                NaruMessageQueryDirection.FORWARD, 10, Set.of(), split, null));
+        Assertions.assertEquals(List.of("late"), textsOf(from));
+        NaruMessagePage to = messages.query(new NaruMessageQuery(null,
+                NaruMessageQueryDirection.FORWARD, 10, Set.of(), null, split));
+        Assertions.assertEquals(List.of("early"), textsOf(to));
+        NaruMessagePage none = messages.query(new NaruMessageQuery(null,
+                NaruMessageQueryDirection.FORWARD, 10, Set.of(), late.createdAt().plusSeconds(1), null));
+        Assertions.assertTrue(none.items().isEmpty());
+    }
+
+    @Test
+    public void historyPagingFollowsPositionOrderAndImmutableCreationSequence() {
+        givenSession("s1");
+        store.saveTask("s1", NaruSessionScope.PRIVATE,
+                task(1, List.of(message("A"), message("B"), message("C"))));
+        Map<String, String> idByText = new LinkedHashMap<>();
+        Map<String, Long> seqByText = new LinkedHashMap<>();
+        NaruMessagePage created = store.tasks("s1", NaruSessionScope.PRIVATE).messages(1)
+                .query(NaruMessageQuery.first(10));
+        for (NaruStoredMessage m : created.items()) {
+            idByText.put(m.message().getFilteredContent(), m.id());
+            seqByText.put(m.message().getFilteredContent(), m.creationSequence());
+        }
+        // reorder: position order changes, identities and creation sequences do not
+        store.saveTask("s1", NaruSessionScope.PRIVATE,
+                task(1, List.of(message("C"), message("A"), message("B"))));
+        NaruMessageStore messages = store.tasks("s1", NaruSessionScope.PRIVATE).messages(1);
+        NaruMessagePage firstPage = messages.query(new NaruMessageQuery(null,
+                NaruMessageQueryDirection.FORWARD, 2, Set.of(), null, null));
+        Assertions.assertEquals(List.of("C", "A"), textsOf(firstPage));
+        Assertions.assertTrue(firstPage.hasMore());
+        Assertions.assertNotNull(firstPage.nextCursor());
+        NaruMessagePage secondPage = messages.query(new NaruMessageQuery(firstPage.nextCursor(),
+                NaruMessageQueryDirection.FORWARD, 2, Set.of(), null, null));
+        Assertions.assertEquals(List.of("B"), textsOf(secondPage));
+        Assertions.assertFalse(secondPage.hasMore());
+        Assertions.assertNull(secondPage.nextCursor(), "no next cursor on the final page");
+        for (NaruStoredMessage m : firstPage.items()) {
+            String text = m.message().getFilteredContent();
+            Assertions.assertEquals(idByText.get(text), m.id());
+            Assertions.assertEquals(seqByText.get(text), m.creationSequence());
+        }
+
+        // insertAfter puts a newly created message in the middle while its sequence stays newest
+        NaruStoredMessage inserted = messages.insertAfter(idByText.get("C"), message("D"), "insert-d");
+        Assertions.assertTrue(inserted.creationSequence() > seqByText.get("B"));
+        NaruMessagePage all = messages.query(NaruMessageQuery.first(10));
+        Assertions.assertEquals(List.of("C", "D", "A", "B"), textsOf(all));
+        NaruMessagePage back = messages.query(new NaruMessageQuery(null,
+                NaruMessageQueryDirection.BACKWARD, 2, Set.of(), null, null));
+        Assertions.assertEquals(List.of("B", "A"), textsOf(back));
+        NaruMessagePage back2 = messages.query(new NaruMessageQuery(back.nextCursor(),
+                NaruMessageQueryDirection.BACKWARD, 2, Set.of(), null, null));
+        Assertions.assertEquals(List.of("D", "C"), textsOf(back2));
+        Assertions.assertNull(back2.nextCursor());
+    }
+
+    private static List<String> textsOf(NaruMessagePage page) {
+        return page.items().stream().map(x -> x.message().getFilteredContent()).toList();
     }
 
     // ---------------------------------------------------------------- helpers

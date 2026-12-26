@@ -57,9 +57,13 @@ public class NaruGitHubModelsProvider extends AbstractOpenAICompatProvider {
         boolean thinking = modelName.contains("DeepSeek-R1") || modelName.contains("o1") || modelName.contains("o3");
         boolean embedding = false;
         long contextLength = 131072L; // 128K standard across the GitHub Models catalog
-
-        if (modelName.contains("Phi-4")) {
+        String lower = modelName == null ? "" : modelName.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("phi-4")) {
             contextLength = 16384L; // 16K for Phi-4
+        } else if (lower.contains("gpt-4.1")) {
+            contextLength = 1048576L; // 1M for the 4.1 family
+        } else if (lower.contains("/o1") || lower.contains("/o3") || lower.contains("/o4")) {
+            contextLength = 200000L; // O-series reasoning window
         }
 
         return new NaruModelCapabilitiesImpl(vision, tools, thinking, embedding, contextLength, NaruCachingMode.AUTOMATIC_PREFIX);
