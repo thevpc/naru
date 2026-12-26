@@ -12,8 +12,9 @@ Completed on 2026-12-26. Closes **Track B** of
   in Settings. Legacy FlatLaf class-name preferences continue to resolve.
 - **Icons:** drawn 16 px line icons (`IconFactory`) in the control's foreground; no colour emoji
   in the main chrome, composer, plan board or provider marks.
-- **Grid:** 48 px title bar, 240 px session rail at 100 % (grows with the type ladder), and a
-  920 px centred transcript measure.
+- **Grid:** 48 px title bar, 240 px session rail at 100 % (grows with the type ladder), a
+  920 px centred transcript measure, and a full-width composer (owner follow-up: the cap made
+  the prompt field look too small on wide windows).
 - **Reduce motion:** a persisted Settings checkbox; it makes hover states cross instantly and
   stops the fade clocks.
 
@@ -35,7 +36,7 @@ Completed on 2026-12-26. Closes **Track B** of
 - **Transcript and composer:** cards use flat themed layers with role icons and sentence-case
   speakers; user rows are tinted with an accent rule, assistant prose stays on the canvas.
   Tool rows recede; `StatusDot` supports four shapes. The composer is a rounded `surfaceSunken`
-  card capped at 920 px, with drawn send/run/stop/queue/attach/model icons, a single accent Send
+  card using the available pane width, with drawn send/run/stop/queue/attach/model icons, a single accent Send
   fill, inline validation in `danger`, and hidden empty metrics in the status strip.
 - **Settings and dialogs:** Settings has `Appearance`, `Sessions`, `Models`, `Advanced`; Theme
   (`Follow system`/Graphite/Paper), `Text size` with a `Reset` action, and `Reduce motion`.
@@ -55,7 +56,11 @@ Completed on 2026-12-26. Closes **Track B** of
 - `UiRefreshHygieneTest` (2 tests): no raw colours outside theme owners; removed emoji stay gone.
 - `HoverFaderTest` (8 tests, +1): reduced motion crosses instantly without starting the fade
   clock.
-- Full desktop suite: **417 tests, 0 failures, 0 errors** (including all existing transcript
+- Follow-up fixes: `ColorUIResource` tokens so live theme switches update existing panels;
+  composer uses the full pane width (920 px cap removed); dialogs auto-fit their body text;
+  opening sessions can be cancelled/deleted without blocking on boot
+  (`NaruSessionModelCancelBootTest`).
+- Full desktop suite: **421 tests, 0 failures, 0 errors** (including all existing transcript
   virtualisation, echo/dedup, scroll, plan and composer tests).
 - 1280×800 renders captured under Xvfb `:3` from the real `MainWindow` welcome page in both
   themes (`/tmp/opencode/naru-desktop-dark.png`, `/tmp/opencode/naru-desktop-light.png`): the

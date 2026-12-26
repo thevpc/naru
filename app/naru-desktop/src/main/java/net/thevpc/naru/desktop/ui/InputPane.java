@@ -213,7 +213,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         composerAndTags.setOpaque(false);
         composerAndTags.add(tagStrip, BorderLayout.NORTH);
         composerAndTags.add(composerCard, BorderLayout.CENTER);
-        add(new MeasureWidthPanel(composerAndTags, UiTheme.TRANSCRIPT_MEASURE), BorderLayout.CENTER);
+        add(composerAndTags, BorderLayout.CENTER);
 
         installKeys();
         installFocusBorder();
@@ -1500,42 +1500,6 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             if (root != null) root.setDefaultButton(send);
             scheduleRefreshComposerFocus();
         });
-    }
-
-    /**
-     * Centres one column inside a wider pane and caps it at the readable measure (920 px). A
-     * shorter pane just uses its whole width.
-     */
-    private static final class MeasureWidthPanel extends JPanel {
-        private final JPanel column;
-        private final int measure;
-
-        MeasureWidthPanel(JPanel column, int measure) {
-            super(null);
-            this.column = column;
-            this.measure = measure;
-            setOpaque(false);
-            add(column);
-        }
-
-        @Override
-        public void doLayout() {
-            int width = Math.max(1, Math.min(getWidth(), measure));
-            int x = Math.max(0, (getWidth() - width) / 2);
-            column.setBounds(x, 0, width, getHeight());
-        }
-
-        @Override
-        public java.awt.Dimension getPreferredSize() {
-            java.awt.Dimension pref = column.getPreferredSize();
-            return new java.awt.Dimension(Math.min(measure, pref.width), pref.height);
-        }
-
-        @Override
-        public java.awt.Dimension getMinimumSize() {
-            return new java.awt.Dimension(Math.min(measure, column.getMinimumSize().width),
-                    column.getMinimumSize().height);
-        }
     }
 
     public ComposerArea composer() {

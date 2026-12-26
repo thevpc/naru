@@ -163,7 +163,9 @@ public final class NaruSessionModel implements InteractionHost.Listener {
     private String saveState = "—";
     private NaruInputMode inputMode = NaruInputMode.LINE;
     private boolean running;
-    private boolean closed;
+    private volatile boolean closed;
+    /** The worker currently running {@link #boot()}, or null when no boot is in flight. */
+    private volatile Thread bootThread;
     /**
      * The worker running the engine teardown that {@link #shutdown()} starts off the EDT.
      * Volatile because the close path's exit watchdog reads it from its own thread.
@@ -290,6 +292,7 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         fireChanged();
         Thread t = new Thread(this::boot, "naru-session-boot");
         t.setDaemon(true);
+        bootThread = t;
         t.start();
     }
 
@@ -297,6 +300,9 @@ public final class NaruSessionModel implements InteractionHost.Listener {
     private void boot() {
         try {
             NaruWorkspace workspace = workspaceFactory.get();
+            if (closed) {
+                return;
+            }
             NaruSessionListener listener = new NaruSessionListener() {
                     @Override
                     public void onEventAppended(net.thevpc.naru.api.scheduler.NaruEvent e) {
@@ -451,12 +457,24 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                     builder.project(projectId);
                 }
             }
+            NaruSession built;
             if (turnHost != null) {
                 turnHost.setSessionListener(listener);
                 turnHost.build(builder);
-                session = turnHost.openSession();
+                built = turnHost.openSession();
             } else {
-                session = builder.build();
+                built = builder.build();
+            }
+            boolean cancelled;
+            synchronized (this) {
+                cancelled = closed;
+                if (!cancelled) {
+                    session = built;
+                }
+            }
+            if (cancelled) {
+                terminateQuietly(built);
+                return;
             }
             if (restoreId == null) {
                 // Create the durable session before the first turn. Task checkpoints are cheap
@@ -473,6 +491,10 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                 NaruSession restored = session;
                 TranscriptRestore page = loadTranscriptPage(restored, java.util.Map.of(), 80);
                 SwingUtilities.invokeAndWait(() -> restoreTranscript(page));
+            }
+            if (closed) {
+                onEdt(this::finishCancelledBoot);
+                return;
             }
         // usage has no builder hook: it is a per-session listener, and the core announces it on
         // the thread that made the call, so everything below marshals before touching state
@@ -506,10 +528,18 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                 onEdt(() -> { providerRateLimits.put(info.providerName(), info); fireChanged(); });
             }
         });
+        if (closed) {
+            onEdt(this::finishCancelledBoot);
+            return;
+        }
         if (turnHost == null) {
             session.start();
         }
         onEdt(() -> {
+            if (closed) {
+                finishCancelledBoot();
+                return;
+            }
             booting = false;
             running = true;
             statusText = "running";
@@ -555,6 +585,10 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             fireChanged();
         });
         } catch (Throwable t) {
+            if (closed) {
+                onEdt(this::finishCancelledBoot);
+                return;
+            }
             // a project that cannot boot must leave a usable window and a readable reason
             String message = t.getMessage() == null ? String.valueOf(t) : t.getMessage();
             onEdt(() -> {
@@ -566,6 +600,47 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                 fireChanged();
             });
         }
+    }
+
+    private static void terminateQuietly(NaruSession s) {
+        if (s == null) return;
+        try {
+            s.terminate();
+        } catch (RuntimeException ignored) {
+            // cancelling an opening session must not surface a teardown failure as a boot error
+        }
+    }
+
+    /** Bring a session whose boot was cancelled to rest without starting its task poll. */
+    private void finishCancelledBoot() {
+        booting = false;
+        running = false;
+        if (taskPoll != null) {
+            taskPoll.stop();
+            taskPoll = null;
+        }
+        NaruSession closing = session;
+        if (closing != null && engineTeardown == null) {
+            Thread teardown = new Thread(() -> terminateQuietly(closing), "naru-session-cancel");
+            teardown.setDaemon(true);
+            engineTeardown = teardown;
+            teardown.start();
+        }
+        fireChanged();
+    }
+
+    /** Wait for an in-flight boot worker to leave, bounded by the given budget. */
+    public boolean awaitBoot(long timeoutMillis) {
+        Thread boot = bootThread;
+        if (boot == null || boot == Thread.currentThread()) {
+            return true;
+        }
+        try {
+            boot.join(timeoutMillis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return !boot.isAlive();
     }
 
     /** Load only the newest cursor page per task; older pages are requested by the transcript. */
@@ -733,11 +808,16 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         approvals.detach();
         eventLog.detach();
         versions.detach();
-        closed = true;
+        NaruSession closing;
+        synchronized (this) {
+            closed = true;
+            closing = session;
+        }
         pending = null;
         parkedOnInputId = -1;
         statusText = "closed";
-        if (session == null) {
+        if (closing == null) {
+            booting = false;
             host.close();
             refreshTasks();
             fireChanged();
@@ -748,7 +828,6 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         // toolset killing its server process. Running that on the EDT froze the very window that
         // asked to close, and the exit behind it never came. The teardown moves to a worker;
         // awaitShutdown() is the bound for callers that need it done rather than a frozen UI.
-        NaruSession closing = session;
         Thread teardown = new Thread(() -> {
             try {
                 if (closing.isHibernateEligible()) {

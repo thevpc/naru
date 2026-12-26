@@ -1,5 +1,6 @@
 package net.thevpc.naru.desktop;
 
+import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.plan.NaruPlanService;
 import net.thevpc.naru.desktop.host.InteractionHost;
@@ -3341,30 +3342,73 @@ public final class MainWindow extends JFrame {
 
     private void deleteSession(SessionEntry entry) {
         if (entry == null || entry.isGroup()) return;
-        if (entry.model != null && entry.model.isBooting()) {
-            net.thevpc.naru.desktop.ui.DesktopDialog.showMessage(this, "Delete session", "Wait for the session to finish opening before deleting it.");
-            return;
-        }
         String name = entry.toString();
         if (!net.thevpc.naru.desktop.ui.DesktopDialog.confirm(this, "Delete session",
                 "Permanently delete “" + name + "” and its saved conversation and history?", "Delete")) return;
-        net.thevpc.naru.api.agent.NaruSession stoppedEngine = entry.model == null ? null : entry.model.session();
-        if (entry.model != null) hibernateSession(entry);
-        // set by the hibernateSession above, or left there by an earlier close of this row: the
-        // teardown behind it may still be saving this very session record
-        NaruSessionModel draining = entry.pendingTeardown;
-        if (entry.id == null) {
-            net.thevpc.naru.desktop.ui.DesktopDialog.showMessage(this, "Delete session", "Wait for the session to finish opening before deleting it.");
-            return;
+        NaruSessionModel model = entry.model;
+        boolean booting = model != null && model.isBooting();
+        NaruSession[] stoppedEngine = { model == null ? null : model.session() };
+        String[] deleteId = { entry.id != null ? entry.id
+                : (stoppedEngine[0] == null ? null : stoppedEngine[0].uuid()) };
+        boolean wasActive = model != null && model == session;
+        if (model != null) {
+            if (entry.view != null) {
+                disposeSessionView(entry.view);
+                entry.view = null;
+            }
+            // A session that is still opening can still be cancelled: shutdown marks it closed,
+            // and the boot worker abandons or tears down whatever it was building. The deletion
+            // worker waits for that boot to leave before deciding whether a saved record exists.
+            model.shutdown();
+            entry.pendingTeardown = model;
+            entry.model = null;
+            entry.host = null;
+            if (wasActive) {
+                session = null;
+                host = null;
+            }
+            rebuildSessionList();
+            if (wasActive) {
+                if (!sessions.isEmpty()) showHibernatedSession(entry);
+                else { showActiveSession("No session", null); addWelcome(); }
+            }
         }
+        NaruSessionModel draining = entry.pendingTeardown;
+        final boolean cancellingBoot = booting;
         showLoading("Deleting " + name + "…");
         new javax.swing.SwingWorker<Boolean, Void>() {
             protected Boolean doInBackground() {
+                if (cancellingBoot && model != null) {
+                    // Workspace resolution can be a few seconds; give the boot worker its budget to
+                    // observe the cancellation rather than racing its save/termination.
+                    model.awaitBoot(REOPEN_TEARDOWN_WAIT_MS);
+                    if (stoppedEngine[0] == null) {
+                        stoppedEngine[0] = model.session();
+                    }
+                }
                 // shutdown() tears the engine down on its own worker now: wait that out before
                 // deleting, or a save still in flight would re-create the record under us
                 if (draining != null) draining.awaitShutdown(CLOSE_GRACE_MS);
-                if (stoppedEngine != null) stoppedEngine.waitFor();
-                return catalog(entry.projectDir).delete(entry.id);
+                if (stoppedEngine[0] != null) {
+                    try {
+                        stoppedEngine[0].waitFor();
+                    } catch (RuntimeException ignored) {
+                    }
+                    if (deleteId[0] == null) {
+                        deleteId[0] = stoppedEngine[0].uuid();
+                    }
+                }
+                if (model != null) {
+                    NaruSession built = model.session();
+                    if (built != null && deleteId[0] == null) {
+                        deleteId[0] = built.uuid();
+                    }
+                }
+                if (deleteId[0] == null) {
+                    // a cancelled new session was removed before it ever touched the catalog
+                    return true;
+                }
+                return catalog(entry.projectDir).delete(deleteId[0]);
             }
             protected void done() {
                 hideLoading();

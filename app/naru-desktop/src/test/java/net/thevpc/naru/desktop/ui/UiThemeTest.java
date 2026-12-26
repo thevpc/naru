@@ -2,6 +2,8 @@ package net.thevpc.naru.desktop.ui;
 
 import org.junit.jupiter.api.Test;
 
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import java.awt.Color;
 import java.util.HashMap;
@@ -53,6 +55,32 @@ class UiThemeTest {
             assertEquals(UiTheme.paper().accent(), UiTheme.accent());
         } finally {
             UIManager.put("Panel.background", previous);
+        }
+    }
+
+    @Test
+    void switchingThePaletteUpdatesExistingPanelsThroughUIResources() throws Exception {
+        Map<Object, Object> saved = new HashMap<>();
+        for (Object key : UIManager.getDefaults().keySet()) {
+            saved.put(key, UIManager.get(key));
+        }
+        try {
+            UiTheme.installIntoUIManager(UiTheme.Mode.LIGHT);
+            JPanel panel = new JPanel();
+            assertEquals(UiTheme.paper().canvas(), panel.getBackground(),
+                    "a panel created under a theme paints the token canvas");
+            UiTheme.installIntoUIManager(UiTheme.Mode.DARK);
+            SwingUtilities.invokeAndWait(() -> SwingUtilities.updateComponentTreeUI(panel));
+            assertEquals(UiTheme.graphite().canvas(), panel.getBackground(),
+                    "switching the palette must update panels that already exist, not only new ones");
+        } finally {
+            for (Object key : UIManager.getDefaults().keySet()) {
+                if (saved.containsKey(key)) {
+                    UIManager.put(key, saved.get(key));
+                } else {
+                    UIManager.getDefaults().remove(key);
+                }
+            }
         }
     }
 

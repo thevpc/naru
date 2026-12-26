@@ -86,6 +86,8 @@ class InputPaneLayoutTest {
                 "the prompt panel must not squeeze the composer field to nothing until a window resize");
         assertTrue(onEdtReturn(() -> input.getHeight()) > 150,
                 "the split pane gives the composer the height its own prompt panel asks for");
+        assertTrue(onEdtReturn(() -> input.composer().getWidth()) > 700,
+                "the prompt field uses the composer width instead of shrinking to a narrow measure");
     }
 
     @Test

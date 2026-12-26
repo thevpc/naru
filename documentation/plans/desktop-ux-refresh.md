@@ -516,5 +516,7 @@ Acceptance: the checklist below, plus all focused transcript tests and a clean b
    are tested as text.
 5. **Rail width:** 240 px at 100 %, growing with the type ladder.
 6. **Transcript measure:** 920 px centred in wide windows; narrower panes use their full width.
+   The composer deliberately uses the full pane width (owner follow-up: capping it made the
+   prompt field look too small).
 
 Implementation report: [`../done/desktop-ux-refresh.md`](../done/desktop-ux-refresh.md).

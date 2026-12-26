@@ -68,6 +68,18 @@ public final class DesktopDialog {
     }
 
     /**
+     * Size a dialog to its content first, then enforce a comfortable minimum so wrapped message
+     * text is never clipped by a fixed height that was chosen before the body was added.
+     */
+    private static void showFitted(JDialog dialog, Component parent, int minWidth, int minHeight) {
+        dialog.pack();
+        Dimension size = dialog.getSize();
+        dialog.setSize(Math.max(minWidth, size.width), Math.max(minHeight, size.height));
+        dialog.setLocationRelativeTo(parent);
+        dialog.setVisible(true);
+    }
+
+    /**
      * Let a dialog be resized from its edges even though it is undecorated and so has no native
      * frame to grab. The same gesture the main window already offers: a press within a few pixels
      * of an edge starts a resize, and the pointer says which edge before the press.
@@ -215,7 +227,7 @@ public final class DesktopDialog {
         JButton cancel=new JButton("Cancel"),ok=new JButton("Save");
         cancel.addActionListener(e->dialog.dispose()); ok.addActionListener(e->{result[0]=value.getText();dialog.dispose();});
         buttons.add(cancel);buttons.add(ok);body.add(buttons,BorderLayout.SOUTH);setBody(dialog,body);
-        dialog.getRootPane().setDefaultButton(ok);showCentered(dialog,owner,430,180);return result[0];
+        dialog.getRootPane().setDefaultButton(ok);showFitted(dialog,owner,430,170);return result[0];
     }
 
     public static void showMessage(Window owner,String title,String message) {
@@ -223,13 +235,13 @@ public final class DesktopDialog {
         JPanel body=new JPanel(new BorderLayout(UiTheme.SPACE_2,UiTheme.SPACE_3));
         body.setBackground(UiTheme.surface());
         body.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_4,UiTheme.SPACE_4,UiTheme.SPACE_4,UiTheme.SPACE_4));
-        JLabel text=new JLabel("<html><div style='width:320px'>"+message+"</div></html>");
+        JLabel text=new JLabel("<html><div style='width:360px;line-height:1.4'>"+message+"</div></html>");
         text.setForeground(UiTheme.text());
         body.add(text,BorderLayout.CENTER);
         JButton ok=new JButton("OK");ok.addActionListener(e->dialog.dispose());
         JPanel buttons=new JPanel(new FlowLayout(FlowLayout.RIGHT));buttons.setOpaque(false);buttons.add(ok);
         body.add(buttons,BorderLayout.SOUTH);setBody(dialog,body);
-        dialog.getRootPane().setDefaultButton(ok);showCentered(dialog,owner,390,150);
+        dialog.getRootPane().setDefaultButton(ok);showFitted(dialog,owner,420,150);
     }
 
     public static boolean confirm(Window owner,String title,String message,String acceptLabel) {
@@ -244,7 +256,7 @@ public final class DesktopDialog {
         cancel.addActionListener(e->dialog.dispose());accept.addActionListener(e->{result[0]=true;dialog.dispose();});
         JPanel buttons=new JPanel(new FlowLayout(FlowLayout.RIGHT,UiTheme.SPACE_2,0));
         buttons.setOpaque(false);buttons.add(cancel);buttons.add(accept);body.add(buttons,BorderLayout.SOUTH);setBody(dialog,body);
-        dialog.getRootPane().setDefaultButton(accept);showCentered(dialog,owner,440,190);return result[0];
+        dialog.getRootPane().setDefaultButton(accept);showFitted(dialog,owner,460,170);return result[0];
     }
 
     public static boolean confirmComponent(Window owner,String title,Component content) {
@@ -257,6 +269,6 @@ public final class DesktopDialog {
         cancel.addActionListener(e->dialog.dispose());accept.addActionListener(e->{result[0]=true;dialog.dispose();});
         JPanel buttons=new JPanel(new FlowLayout(FlowLayout.RIGHT,UiTheme.SPACE_2,0));buttons.setOpaque(false);
         buttons.add(cancel);buttons.add(accept);body.add(buttons,BorderLayout.SOUTH);setBody(dialog,body);dialog.getRootPane().setDefaultButton(accept);
-        Dimension pref=content.getPreferredSize();showCentered(dialog,owner,Math.max(460,pref.width+60),Math.max(300,pref.height+100));return result[0];
+        Dimension pref=content.getPreferredSize();showFitted(dialog,owner,Math.max(460,pref.width+60),Math.max(300,pref.height+100));return result[0];
     }
 }
