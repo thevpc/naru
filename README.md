@@ -209,8 +209,24 @@ nice-to-have list is broader product work.
 - [x] Review model capability metadata and tune per-model context limits as provider
   catalogs evolve.
 
-All TODO items are complete; the corresponding reports live under
-[`documentation/done/`](documentation/done/).
+All TODO items above are complete; the corresponding reports live under
+[`documentation/done/`](documentation/done/). The desktop plan Phases 0–6 and the Phase 2
+open list are also closed, including `TurnApiHost` parity.
+
+### Post-v1 feature closure
+
+Remaining feature work is tracked in
+[`documentation/plans/remaining-feature-closure.md`](documentation/plans/remaining-feature-closure.md):
+
+- [ ] **Extension-declared model registration parameters** — provider-owned
+  `paramDeclarations()`, declared secret/alias handling, llama.cpp knobs, form support, and
+  regenerated user-guide parameter tables.
+- [ ] **Desktop UX refresh closure** — resolve the six design decisions in
+  `documentation/plans/desktop-ux-refresh.md` and implement its tokens/theme, chrome/rail,
+  transcript/composer, panels/dialogs, and accessibility phases.
+- [ ] **External provider live verification** — run credential-backed checks for rows still
+  marked unverified in `documentation/thinking-control-mapping.md`, recording URL + date, or
+  keep them explicitly unverified when credentials are unavailable.
 
 ---
 
