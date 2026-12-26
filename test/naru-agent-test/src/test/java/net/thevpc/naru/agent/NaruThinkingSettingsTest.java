@@ -8,6 +8,9 @@ import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.model.NaruThinkingCapability;
 import net.thevpc.naru.api.model.NaruThinkingConfig;
+import net.thevpc.naru.api.model.NaruThinkingExactness;
+import net.thevpc.naru.api.model.NaruThinkingPolicy;
+import net.thevpc.naru.api.model.NaruThinkingPresets;
 import net.thevpc.naru.api.model.NaruThinkingRank;
 import net.thevpc.naru.api.model.NaruThinkingResolution;
 import net.thevpc.naru.api.model.NaruThinkingSetting;
@@ -88,8 +91,12 @@ public class NaruThinkingSettingsTest {
      * answer input without ever replying, or it would be cancelled as a leak.
      */
     private NaruTask runScript(String... statements) {
+        return runScriptCapturing(null, statements);
+    }
+
+    private NaruTask runScriptCapturing(List<String> output, String... statements) {
         if (session != null) {
-            // each call opens a new session; a test that calls this twice must not
+            // each call opens a new session; a test that calls it twice must not
             // leave the first one's resident task running
             try {
                 session.stop();
@@ -99,6 +106,9 @@ public class NaruThinkingSettingsTest {
         session = agent.newSession()
                 .sessionDir(folder)
                 .interaction(new NaruStreamInteraction(o -> {
+                    if (output != null) {
+                        output.add(String.valueOf(o.message()));
+                    }
                 }, request -> {
                 }))
                 .interactive()
@@ -377,6 +387,22 @@ public class NaruThinkingSettingsTest {
     }
 
     @Test
+    public void aDeclaredCapabilityOnALocalRegistrationStillWins() {
+        runScript("/print 1");
+        session.putRegistration(NaruModelRegistration.builder("local-llama")
+                .provider("llamacpp").model("local-model")
+                .thinkingCapability("toggle;reasoning=optional;thinks-by-default;can-disable")
+                .build());
+        NaruModelConfig model = new NaruModelConfig("local-llama", "local-model");
+        NaruThinkingSupport.Lookup lookup = NaruThinkingSupport.lookup(session, model, true);
+        assertEquals("registration", lookup.source(),
+                "the explicit registration declaration wins before any provider autodetect");
+        assertTrue(lookup.cached());
+        assertEquals(NaruThinkingCapability.ThinkingKind.TOGGLE, lookup.capability().thinkingKind());
+        assertEquals(NaruThinkingCapability.DepthKind.NONE, lookup.capability().depthKind());
+    }
+
+    @Test
     public void anUnknownLevelIsAnInputErrorForTheProgrammaticSetterAndDirective() {
         runScript("/print 1");
         session.putRegistration(NaruModelRegistration.builder("lv")
@@ -447,6 +473,211 @@ public class NaruThinkingSettingsTest {
     }
 
     @Test
+    public void thinkingAndModelShowCarryThePresetDateAndWarnWhenStale() {
+        List<String> output = new java.util.ArrayList<>();
+        NaruTask task = runScriptCapturing(output, "/print 1");
+        task.model(new NaruModelConfig("ollama", "qwen3:32b"));
+
+        output.clear();
+        task.invokeDirective("/thinking");
+        String thinking = String.join("\n", output);
+        assertTrue(thinking.contains("preset (as of 2026-12-06)"),
+                "the (/thinking) output names the preset date: " + thinking);
+        assertFalse(thinking.contains("days old"),
+                "the current preset date does not warn at the default threshold: " + thinking);
+
+        output.clear();
+        task.invokeDirective("/model show");
+        String modelShow = String.join("\n", output);
+        assertTrue(modelShow.contains("preset (as of 2026-12-06)"),
+                "/model show names the preset date: " + modelShow);
+
+        task.setTaskEnv(NaruThinkingSupport.PRESET_MAX_AGE_DAYS_KEY, NElement.of(1));
+        output.clear();
+        task.invokeDirective("/thinking");
+        String stale = String.join("\n", output);
+        assertTrue(stale.contains("days old") && stale.contains("verify it against the provider"),
+                "an old preset warns with its age and threshold: " + stale);
+
+        task.setTaskEnv(NaruThinkingSupport.PRESET_MAX_AGE_DAYS_KEY, NElement.of(0));
+        output.clear();
+        task.invokeDirective("/thinking");
+        assertFalse(String.join("\n", output).contains("days old"),
+                "a zero threshold disables the stale warning");
+    }
+
+    @Test
+    public void aConfiguredBudgetTableChangesResolutionIsShownInThinkingAndWarnsWhenInvalid() {
+        List<String> output = new java.util.ArrayList<>();
+        NaruTask task = runScriptCapturing(output, "/print 1");
+        session.putRegistration(NaruModelRegistration.builder("budget-model")
+                .provider("ollama").model("budget-m")
+                .thinkingCapability("none;depth=budget:0-32768:8192;reasoning=optional")
+                .build());
+        task.model(new NaruModelConfig("budget-model", "budget-m"));
+
+        task.setTaskEnv(net.thevpc.naru.api.model.NaruThinkingTuning.LEVEL_BUDGETS_KEY,
+                NElement.ofString("high:2000"));
+        NaruThinkingResolution custom = task.thinking(NaruThinkingSetting.rank(NaruThinkingRank.HIGH));
+        assertFalse(custom.hasError(), String.valueOf(custom.error()));
+        assertEquals(2000, custom.request().budget(), "the configured table changed the rank budget");
+        assertTrue(custom.warnings().isEmpty(), custom.warnings().toString());
+        output.clear();
+        task.invokeDirective("/thinking");
+        String customOut = String.join("\n", output);
+        assertTrue(customOut.contains("budget     :") && customOut.contains("2000")
+                        && customOut.contains("model.thinking.levelBudgets"),
+                "/thinking shows the effective budget for a rank on a budget model: " + customOut);
+
+        task.setTaskEnv(net.thevpc.naru.api.model.NaruThinkingTuning.LEVEL_BUDGETS_KEY,
+                NElement.ofString("high:oops"));
+        NaruThinkingResolution invalid = NaruThinkingSupport.resolution(task);
+        assertEquals(16384, invalid.request().budget(),
+                "a malformed table falls back to the documented default for that rank");
+        assertTrue(invalid.warnings().stream().anyMatch(w -> w.contains("ignored 'high:oops'")),
+                invalid.warnings().toString());
+        output.clear();
+        task.invokeDirective("/thinking");
+        String invalidOut = String.join("\n", output);
+        assertTrue(invalidOut.contains("ignored 'high:oops'"),
+                "the invalid table warning is shown by /thinking: " + invalidOut);
+
+        task.setTaskEnv(net.thevpc.naru.api.model.NaruThinkingTuning.LEVEL_BUDGETS_KEY,
+                NElement.ofString("high:100000"));
+        NaruThinkingResolution clamped = NaruThinkingSupport.resolution(task);
+        assertEquals(32768, clamped.request().budget());
+        assertEquals(NaruThinkingExactness.COERCED, clamped.depthExactness(),
+                "a resolved budget clamped to the model range stays COERCED");
+    }
+
+    @Test
+    public void aMalformedPresetFileIsWarnedByThinkingAndModelShowWithoutBreakingLookups() throws Exception {
+        List<String> output = new java.util.ArrayList<>();
+        NaruTask task = runScriptCapturing(output, "/print 1");
+        task.model(new NaruModelConfig("ollama", "qwen3:32b"));
+        String oldUserDir = System.getProperty("user.dir");
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("naru-bad-presets");
+        java.nio.file.Path config = dir.resolve(".naru/config/thinking-presets.tson");
+        java.nio.file.Files.createDirectories(config.getParent());
+        java.nio.file.Files.writeString(config, "{ broken tson");
+        System.setProperty("user.dir", dir.toString());
+        NaruThinkingPresets.reloadUserPresets();
+        try {
+            output.clear();
+            task.invokeDirective("/thinking");
+            String thinking = String.join("\n", output);
+            assertTrue(thinking.contains("preset file") && thinking.contains("thinking-presets.tson"),
+                    "/thinking reports the broken preset file: " + thinking);
+            assertEquals(1, countOccurrences(thinking, "preset file"),
+                    "the file problem is printed once, not repeated per field: " + thinking);
+
+            output.clear();
+            task.invokeDirective("/model show");
+            String modelShow = String.join("\n", output);
+            assertTrue(modelShow.contains("preset file") && modelShow.contains("thinking-presets.tson"),
+                    "/model show reports the broken preset file: " + modelShow);
+            assertNotNull(NaruThinkingPresets.forModel("anthropic", "claude-sonnet-5-5"),
+                    "built-in presets still answer while the user file is broken");
+        } finally {
+            System.setProperty("user.dir", oldUserDir);
+            NaruThinkingPresets.reloadUserPresets();
+        }
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int n = 0;
+        for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
+            n++;
+        }
+        return n;
+    }
+
+    @Test
+    public void policyFollowsTaskSessionGlobalAndLenientPrecedence() {
+        NaruTask task = runScript("/print 1");
+        try {
+            assertEquals(NaruThinkingPolicy.LENIENT, NaruThinkingPolicy.from(task));
+            assertEquals("default", NaruThinkingPolicy.source(task));
+
+            NaruThinkingPolicy.setGlobal(session.agent(), NaruThinkingPolicy.STRICT);
+            assertEquals(NaruThinkingPolicy.STRICT, NaruThinkingPolicy.from(task));
+            assertEquals("agent", NaruThinkingPolicy.source(task));
+
+            NaruThinkingPolicy.setSession(session, NaruThinkingPolicy.LENIENT);
+            assertEquals(NaruThinkingPolicy.LENIENT, NaruThinkingPolicy.from(task),
+                    "a session policy overrides the global one");
+            assertEquals("session", NaruThinkingPolicy.source(task));
+
+            NaruThinkingPolicy.set(task, NaruThinkingPolicy.STRICT);
+            assertEquals(NaruThinkingPolicy.STRICT, NaruThinkingPolicy.from(task),
+                    "a task policy overrides the session one");
+            assertEquals("task", NaruThinkingPolicy.source(task));
+
+            NaruThinkingPolicy.set(task, null);
+            assertEquals(NaruThinkingPolicy.LENIENT, NaruThinkingPolicy.from(task),
+                    "clearing the task falls back to the session policy");
+            NaruThinkingPolicy.setSession(session, null);
+            assertEquals(NaruThinkingPolicy.STRICT, NaruThinkingPolicy.from(task),
+                    "clearing the session falls back to the global policy");
+            NaruThinkingPolicy.setGlobal(session.agent(), null);
+            assertEquals(NaruThinkingPolicy.LENIENT, NaruThinkingPolicy.from(task),
+                    "clearing everything falls back to lenient");
+            assertEquals("default", NaruThinkingPolicy.source(task));
+        } finally {
+            NaruThinkingPolicy.set(task, null);
+            NaruThinkingPolicy.setSession(session, null);
+            NaruThinkingPolicy.setGlobal(session.agent(), null);
+        }
+    }
+
+    @Test
+    public void sessionAndGlobalPolicyDirectivesAndStrictRefusalLeaveTheStoredValueAlone() throws Exception {
+        List<String> output = new java.util.ArrayList<>();
+        NaruTask task = runScriptCapturing(output, "/print 1");
+        session.putRegistration(NaruModelRegistration.builder("policy-model")
+                .provider("ollama").model("policy-m")
+                .thinkingCapability("toggle;reasoning=optional;can-disable")
+                .build());
+        task.model(new NaruModelConfig("policy-model", "policy-m"));
+        try {
+            output.clear();
+            task.invokeDirective("/thinking --session --policy=strict");
+            assertEquals(NaruThinkingPolicy.STRICT, NaruThinkingPolicy.from(task));
+            assertEquals("session", NaruThinkingPolicy.source(task));
+            assertTrue(String.join("\n", output).contains("Session thinking policy set to 'strict'"),
+                    String.join("\n", output));
+
+            NaruThinkingSetting before = NaruThinkingSupport.setting(task);
+            output.clear();
+            task.invokeDirective("/thinking high");
+            assertEquals(NaruThinkingPolicy.STRICT, NaruThinkingPolicy.from(task));
+            assertEquals(before, NaruThinkingSupport.setting(task),
+                    "a strict refusal must not store the unsupported value");
+            String refusal = String.join("\n", output);
+            assertTrue(refusal.contains("only supports on/off") || refusal.contains("on/off"),
+                    "the strict refusal is reported: " + refusal);
+
+            output.clear();
+            task.invokeDirective("/thinking --global --policy=lenient");
+            assertEquals(NaruThinkingPolicy.STRICT, NaruThinkingPolicy.from(task),
+                    "the session policy still overrides the newly written global policy");
+            assertEquals("session", NaruThinkingPolicy.source(task));
+            assertTrue(String.join("\n", output).contains("Global thinking policy set to 'lenient'"),
+                    String.join("\n", output));
+            NaruThinkingPolicy.setSession(session, null);
+            assertEquals(NaruThinkingPolicy.LENIENT, NaruThinkingPolicy.from(task),
+                    "with the session override cleared the global policy applies");
+            assertEquals("agent", NaruThinkingPolicy.source(task));
+        } finally {
+            NaruThinkingPolicy.set(task, null);
+            NaruThinkingPolicy.setSession(session, null);
+            if (session != null && session.agent() != null) {
+                NaruThinkingPolicy.setGlobal(session.agent(), null);
+            }
+        }
+    }
+
+    @Test
     public void uiLookupAndResolverSeeTheSameCapabilityAfterAModelSwitch() {
         runScript("/print 1");
         session.putRegistration(NaruModelRegistration.builder("same")
@@ -462,6 +693,155 @@ public class NaruThinkingSettingsTest {
                 session, task.model(), false).capability();
         assertEquals(viaSupport, viaLookup);
         assertEquals(NaruThinkingCapability.DepthKind.LADDER, viaSupport.depthKind());
+    }
+
+    @Test
+    public void aCachedCapabilityPublishesOnceWithoutCallingTheProbe() {
+        List<NaruEvent> events = new java.util.ArrayList<>();
+        NaruTask task = runScriptWithThinkingEvents(events, "/print 1");
+        NaruThinkingCapability capability = NaruThinkingCapability.builder()
+                .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
+                .thinksByDefault(false).canDisable(true)
+                .ladder("high", "low", "high")
+                .exposure(NaruThinkingCapability.Exposure.NATIVE).build();
+        StubCachedProvider provider = new StubCachedProvider("stub-cached", capability, true);
+        session.registry().registerModelProvider(provider);
+        task.setTaskEnv(NaruThinkingConfig.THINKING_KEY, NElement.ofString("turbo"));
+        events.clear();
+        task.model(new NaruModelConfig("stub-cached", "cached-model"));
+
+        assertEquals(1, events.size(), "a cached capability publishes one resolved event");
+        assertEquals(0, provider.protocolCalls.get(), "no probe is made when the capability is cached");
+        NaruEvent event = events.get(0);
+        assertEquals("model-changed", event.payload("reason").asStringValue().orElse(null));
+        NaruThinkingSupport.Lookup lookup = NaruThinkingSupport.lookup(session, task.model(), false);
+        assertTrue(lookup.cached());
+        assertEquals(event.payload("capability").asStringValue().orElse(null),
+                lookup.capability().thinkingKind().name());
+        assertEquals(event.payload("reasoning").asStringValue().orElse(null),
+                lookup.capability().reasoning().name());
+        assertEquals(event.payload("thinksByDefault").asBooleanValue().orElse(null),
+                lookup.capability().thinksByDefault());
+        assertEquals(1, events.size(), "no second event follows for the same resolution");
+    }
+
+    @Test
+    public void aProbeCapabilityPublishesAnEventTheNextLookupAndResolverUse() throws Exception {
+        List<NaruEvent> events = new java.util.ArrayList<>();
+        NaruTask task = runScriptWithThinkingEvents(events, "/print 1");
+        NaruThinkingCapability probed = NaruThinkingCapability.builder()
+                .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
+                .thinksByDefault(true).canDisable(true)
+                .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
+                .exposure(NaruThinkingCapability.Exposure.NATIVE).build();
+        StubCachedProvider provider = new StubCachedProvider("stub-probed", probed, false);
+        session.registry().registerModelProvider(provider);
+        task.setTaskEnv(NaruThinkingConfig.THINKING_KEY, NElement.ofString("high"));
+        events.clear();
+        task.model(new NaruModelConfig("stub-probed", "probed-model"));
+
+        long deadline = System.currentTimeMillis() + 5000;
+        while (events.size() < 2 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25);
+        }
+        assertEquals(2, events.size(), "the pending event then the probed resolution");
+        assertEquals(Boolean.TRUE, events.get(0).payload("pending").asBooleanValue().orElse(null));
+        NaruEvent resolved = events.stream()
+                .filter(e -> "model-changed-probed".equals(e.payload("reason").asStringValue().orElse(null)))
+                .findFirst().orElse(null);
+        assertNotNull(resolved, "the probe result event is present: " + events);
+        assertEquals(1, provider.protocolCalls.get(), "one probe for the uncached model");
+
+        NaruThinkingSupport.Lookup next = NaruThinkingSupport.lookup(session, task.model(), false);
+        assertTrue(next.cached(), "the provider cached the probed capability, so the next lookup uses it");
+        assertEquals(resolved.payload("capability").asStringValue().orElse(null),
+                next.capability().thinkingKind().name());
+        assertEquals(resolved.payload("reasoning").asStringValue().orElse(null),
+                next.capability().reasoning().name());
+        assertEquals(resolved.payload("thinksByDefault").asBooleanValue().orElse(null),
+                next.capability().thinksByDefault());
+
+        NaruThinkingResolution after = NaruThinkingSupport.resolution(task);
+        assertEquals(resolved.payload("effective").asStringValue().orElse(null),
+                after.request().format(), "the event and the next resolver call agree on the request");
+        assertEquals(1, provider.protocolCalls.get(), "the next lookup did not probe again");
+        NaruThinkingSupport.lookup(session, task.model(), true);
+        assertEquals(1, provider.protocolCalls.get(), "even an allowed probe stops at the cached capability");
+        long warningEvents = events.stream()
+                .filter(e -> e.payload("warnings") != null
+                        && e.payload("warnings").toString().contains("only supports on/off"))
+                .count();
+        assertEquals(1, warningEvents, "the warning is announced once across the two events");
+    }
+
+    private static final class StubCachedProvider implements net.thevpc.naru.api.model.NaruModelProvider {
+        final String name;
+        final NaruThinkingCapability capability;
+        final java.util.Map<String, net.thevpc.naru.api.model.NaruModelCapabilities> cache =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.concurrent.atomic.AtomicInteger protocolCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final net.thevpc.naru.api.model.NaruModelCapabilities capabilities;
+        final net.thevpc.naru.api.model.NaruModelProtocol protocol;
+
+        StubCachedProvider(String name, NaruThinkingCapability capability, boolean cached) {
+            this.name = name;
+            this.capability = capability;
+            this.capabilities = new net.thevpc.naru.api.model.NaruModelCapabilities() {
+                @Override public long contextLength() { return 8192; }
+                @Override public boolean isVision() { return false; }
+                @Override public boolean isTools() { return false; }
+                @Override public boolean isEmbedding() { return false; }
+                @Override public boolean isTextOnly() { return !capability.isThinking(); }
+                @Override public java.util.Set<String> keys() { return java.util.Set.of(); }
+                @Override public NaruThinkingCapability thinkingCapability() { return capability; }
+                @Override public NElement toElement() { return NElement.ofObjectBuilder().build(); }
+            };
+            this.protocol = new net.thevpc.naru.api.model.NaruModelProtocol() {
+                @Override public net.thevpc.naru.api.model.NaruResponse chat(
+                        net.thevpc.naru.api.model.NaruModelRequest request,
+                        net.thevpc.naru.api.model.NaruModelContext context) {
+                    return null;
+                }
+                @Override public net.thevpc.naru.api.model.NaruModelCapabilities getCapabilities() {
+                    return capabilities;
+                }
+                @Override public String providerName() { return name; }
+            };
+            if (cached) {
+                cache.put("cached-model", capabilities);
+            }
+        }
+
+        @Override public net.thevpc.nuts.util.NOptional<net.thevpc.naru.api.model.NaruModelProtocol> getProtocol(
+                NaruModelConfig model, net.thevpc.naru.api.model.NaruModelContext context) {
+            protocolCalls.incrementAndGet();
+            cache.putIfAbsent(model.model(), capabilities);
+            return net.thevpc.nuts.util.NOptional.of(protocol);
+        }
+
+        @Override public net.thevpc.nuts.util.NOptional<net.thevpc.naru.api.model.NaruModelCapabilities> cachedCapabilities(
+                String model, net.thevpc.naru.api.model.NaruModelContext context) {
+            net.thevpc.naru.api.model.NaruModelCapabilities c = model == null ? null : cache.get(model);
+            return c == null ? net.thevpc.nuts.util.NOptional.ofNamedEmpty("not cached")
+                    : net.thevpc.nuts.util.NOptional.of(c);
+        }
+
+        @Override public String name() { return name; }
+        @Override public net.thevpc.nuts.util.NOptional<String> apiKey(
+                net.thevpc.naru.api.model.NaruModelContext context) {
+            return net.thevpc.nuts.util.NOptional.ofEmpty();
+        }
+        @Override public List<String> findModelIds(net.thevpc.naru.api.model.NaruModelContext context) {
+            return List.of("cached-model", "probed-model");
+        }
+        @Override public void setParam(String name, String value) { }
+        @Override public net.thevpc.nuts.util.NOptional<String> getParam(String name) {
+            return net.thevpc.nuts.util.NOptional.ofEmpty();
+        }
+        @Override public java.util.Set<String> getParamNames() { return java.util.Set.of(); }
+        @Override public boolean isEnabled() { return true; }
+        @Override public void setEnabled(boolean enabled) { }
     }
 
     private NaruTask runScriptWithThinkingEvents(List<NaruEvent> events, String... statements) {

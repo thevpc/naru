@@ -84,6 +84,16 @@ public class NaruScriptedModelProvider implements NaruModelProvider {
     }
 
     /**
+     * Answers a full {@link NaruResponse} (token counts, thinking breakdown, and message
+     * included) when the last user message contains {@code needle}. Useful for tests that
+     * exercise response metadata rather than only the reply text.
+     */
+    public NaruScriptedModelProvider whenResponse(String needle, Function<NaruModelRequest, NaruResponse> reply) {
+        rules.add(r -> contains(needle).test(r) ? reply.apply(r) : null);
+        return this;
+    }
+
+    /**
      * Asks for {@code tool} with {@code args} the first time the model is offered that tool
      * for a matching prompt, then answers with {@code summarize(toolResult)} once the
      * result is in the history. A request that does not offer the tool falls through to the

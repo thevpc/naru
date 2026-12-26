@@ -2588,10 +2588,22 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         NaruResource resource = NaruResource.directive(dir.name());
         NaruAccessDecision access = NaruAccessGuard.check(this, resource, NaruAction.CALL);
         if (!access.allowed()) {
-            String deny = NaruAccessGuard.denyMessage(this, resource, NaruAction.CALL, access);
-            NMsg error = NMsg.ofC(deny).asError();
-            addHistory(NaruMessage.directive(error));
-            return NaruStmtResult.ofError(error);
+            String msg;
+            if (access.requiresApproval()
+                    && NaruAccessGuard.consumeApproval(this, resource, NaruAction.CALL)) {
+                msg = null;
+            } else if (access.requiresApproval()) {
+                net.thevpc.naru.api.access.NaruApprovalTicket ticket =
+                        NaruAccessGuard.requestApproval(this, resource, NaruAction.CALL, access);
+                msg = NaruAccessGuard.approvalMessage(this, resource, NaruAction.CALL, access, ticket);
+            } else {
+                msg = NaruAccessGuard.denyMessage(this, resource, NaruAction.CALL, access);
+            }
+            if (msg != null) {
+                NMsg error = NMsg.ofC(msg).asError();
+                addHistory(NaruMessage.directive(error));
+                return NaruStmtResult.ofError(error);
+            }
         }
         NaruStmtResult r;
         try {
@@ -3108,6 +3120,32 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
 
     @Override
     public NaruResponse chat(NaruModelConfig modelKey, NaruModelRequest request) {
+        List<NaruModelConfig> chain = NaruModelRouter.candidates(this, modelKey);
+        RuntimeException last = null;
+        for (int i = 0; i < chain.size(); i++) {
+            NaruModelConfig candidate = chain.get(i);
+            try {
+                NaruResponse response = chatOnce(candidate, request);
+                if (i > 0) {
+                    addHistory(NaruMessage.engine(NMsg.ofC("model fallback: using %s", candidate.key()).asWarning()));
+                }
+                return response;
+            } catch (RuntimeException e) {
+                last = e;
+                if (i + 1 < chain.size() && NaruModelRouter.isRetryable(e)) {
+                    addHistory(NaruMessage.engine(NMsg.ofC(
+                            "model %s failed (%s); falling back to %s",
+                            candidate.key(), e.getMessage(), chain.get(i + 1).key()).asWarning()));
+                    continue;
+                }
+                throw e;
+            }
+        }
+        if (last != null) throw last;
+        throw new IllegalStateException("no model candidates configured");
+    }
+
+    private NaruResponse chatOnce(NaruModelConfig modelKey, NaruModelRequest request) {
         // An interrupt raised before this call is spent: it belonged to whatever
         // was running when the user pressed it, not to a request that has not
         // gone out yet. From here on, the flag means "stop THIS call".
@@ -3128,6 +3166,19 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         NOptional<String> tailProblem = protocol.validateTail(request == null ? null : request.messages());
         if (tailProblem.isPresent()) {
             throw new NaruInvalidHistoryException(String.valueOf(modelKey), tailProblem.get());
+        }
+        for (NaruSessionExtension ext : session().registry().sessionExtensions()) {
+            String refusal = null;
+            try {
+                refusal = ext.refuseModelRequest(this);
+            } catch (Exception ex) {
+                session().log(NaruLogMode.SCRIPT, NMsg.ofC(
+                        "session extension '%s' failed on model pre-flight: %s",
+                        ext.name(), ex.getMessage()));
+            }
+            if (refusal != null && !refusal.isBlank()) {
+                throw new NIllegalStateException(NMsg.ofC("%s", refusal));
+            }
         }
         NaruResponse r;
         responseStreamed = false;
@@ -3200,6 +3251,7 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
                 r.getEvalTokens(),
                 r.getCacheWriteTokens(),
                 r.getCacheReadTokens(),
+                r.getThinkingTokens(),
                 // The task's labels live on the task and the consumer reads them from there;
                 // an ordinary conversation call adds nothing per call. A titling call, which
                 // has no task of its own, is the case this argument exists for.
@@ -3208,7 +3260,7 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         );
         ((NaruSessionImpl) session()).fireModelCall(
                 this,
-                model().key(),
+                modelKey.key(),
                 request,
                 r,
                 chronometer.stop().duration()

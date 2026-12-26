@@ -44,6 +44,24 @@ public final class NaruThinkingPresets {
     public record Match(NaruThinkingCapability capability, String wire, String asOf) {
     }
 
+    /** One broken row or unreadable user preset file: never fatal, always reportable. */
+    public record Problem(String path, int row, String message) {
+        public Problem {
+            path = path == null ? "?" : path;
+            message = message == null || message.isBlank() ? "invalid preset" : message;
+        }
+
+        /** Human-readable one-line form naming the file and, when known, the 1-based row. */
+        public String describe() {
+            return path + (row > 0 ? " row " + row : "") + ": " + message;
+        }
+
+        @Override
+        public String toString() {
+            return describe();
+        }
+    }
+
     private record Preset(String provider, Pattern model, NaruThinkingCapability capability,
                           String wire, String asOf) {
         boolean matches(String type, String modelName) {
@@ -55,6 +73,7 @@ public final class NaruThinkingPresets {
     private static final List<Preset> BUILT_INS = builtIns();
     private static final AtomicLong USER_LOADED_AT = new AtomicLong();
     private static volatile List<Preset> userPresets = List.of();
+    private static volatile List<Problem> userProblems = List.of();
 
     private NaruThinkingPresets() {
     }
@@ -81,6 +100,22 @@ public final class NaruThinkingPresets {
         return Collections.unmodifiableList(out);
     }
 
+    /**
+     * Problems found while reading the user preset files: unreadable files and invalid rows.
+     * A bad row is skipped (built-ins and valid rows still answer) and reported here with its
+     * path and 1-based row number; nothing in this class ever throws because of user data.
+     */
+    public static List<Problem> problems() {
+        // reading the table refreshes the problem list with the same 5s cadence as the presets
+        userPresets();
+        return userProblems;
+    }
+
+    /** Drop the cached user preset table and read the files again (e.g. after editing them). */
+    public static void reloadUserPresets() {
+        reloadUserPresetsForTests();
+    }
+
     static void reloadUserPresetsForTests() {
         USER_LOADED_AT.set(0);
         userPresets = loadUserPresets();
@@ -97,6 +132,7 @@ public final class NaruThinkingPresets {
 
     private static List<Preset> loadUserPresets() {
         List<Preset> out = new ArrayList<>();
+        List<Problem> problems = new ArrayList<>();
         for (NPath path : List.of(
                 NPath.ofUserHome().resolve(".naru/local/config/thinking-presets.tson"),
                 NPath.ofUserHome().resolve(".naru/config/thinking-presets.tson"),
@@ -105,6 +141,7 @@ public final class NaruThinkingPresets {
             if (path == null || !path.isRegularFile()) {
                 continue;
             }
+            String pathText = path.toString();
             try {
                 NElement root = NElementReader.ofTson().read(path);
                 NElement presets = root;
@@ -112,11 +149,15 @@ public final class NaruThinkingPresets {
                     presets = root.asObject().get().get("presets").orNull();
                 }
                 if (presets == null || !presets.isArray()) {
+                    problems.add(new Problem(pathText, 0, "expected a presets array"));
                     continue;
                 }
+                int row = 0;
                 for (NElement e : presets.asArray().get()) {
+                    row++;
                     NObjectElement o = e.asObject().orNull();
                     if (o == null) {
+                        problems.add(new Problem(pathText, row, "preset row is not an object"));
                         continue;
                     }
                     String provider = o.getStringValue("provider").orElse("*");
@@ -126,17 +167,36 @@ public final class NaruThinkingPresets {
                         capability = o.getStringValue("thinking").orNull();
                     }
                     if (NBlankable.isBlank(capability)) {
+                        problems.add(new Problem(pathText, row, "missing capability (or thinking)"));
                         continue;
                     }
-                    out.add(new Preset(provider, globPattern(model),
-                            NaruThinkingCapability.parse(capability),
-                            o.getStringValue("wire").orNull(),
-                            o.getStringValue("asOf").orNull()));
+                    NaruThinkingCapability parsed;
+                    try {
+                        parsed = NaruThinkingCapability.parse(capability);
+                    } catch (RuntimeException ex) {
+                        problems.add(new Problem(pathText, row, "invalid capability '" + capability
+                                + "': " + String.valueOf(ex.getMessage())));
+                        continue;
+                    }
+                    String asOf = o.getStringValue("asOf").orNull();
+                    if (asOf != null && !asOf.isBlank()) {
+                        try {
+                            java.time.LocalDate.parse(asOf.trim());
+                        } catch (RuntimeException ex) {
+                            problems.add(new Problem(pathText, row, "invalid asOf '" + asOf
+                                    + "' (expected YYYY-MM-DD); row kept without a date"));
+                            asOf = null;
+                        }
+                    }
+                    out.add(new Preset(provider, globPattern(model), parsed,
+                            o.getStringValue("wire").orNull(), asOf));
                 }
-            } catch (RuntimeException ignored) {
-                // broken user file: built-ins still answer
+            } catch (RuntimeException ex) {
+                problems.add(new Problem(pathText, 0, "cannot read presets: "
+                        + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage())));
             }
         }
+        userProblems = problems.isEmpty() ? List.of() : Collections.unmodifiableList(problems);
         return Collections.unmodifiableList(out);
     }
 
@@ -219,6 +279,8 @@ public final class NaruThinkingPresets {
                 List.of("low", "high"), "high", Exposure.SUMMARY), "gemini-level");
         add(p, "gemini", "gemini-3*", ladder(Reasoning.ALWAYS, true, false,
                 List.of("minimal", "low", "medium", "high"), "high", Exposure.SUMMARY), "gemini-level");
+        add(p, "gemini", "gemini-3.8*", ladder(Reasoning.ALWAYS, true, false,
+                List.of("low", "medium", "high"), "high", Exposure.SUMMARY), "gemini-level");
         add(p, "gemini", "gemini-4*", ladder(Reasoning.ALWAYS, true, false,
                 List.of("low", "medium", "high", "xhigh"), "high", Exposure.SUMMARY), "gemini-level");
 
@@ -259,6 +321,10 @@ public final class NaruThinkingPresets {
                 List.of("low", "medium", "high"), "high", Exposure.NATIVE), "openai");
         add(p, "mistral", "mistral-medium-3-5*", both(Reasoning.OPTIONAL, true, true,
                 List.of("none", "high"), "none", Exposure.NATIVE), "openai");
+        // Live /v1/models on 2026-12-25 lists both mistral-medium-3-5 and the dotted
+        // alias mistral-medium-3.5; keep the alias additive so existing rows stay stable.
+        add(p, "mistral", "mistral-medium-3.5*", both(Reasoning.OPTIONAL, true, true,
+                List.of("none", "high"), "none", Exposure.NATIVE), "openai");
         add(p, "mistral", "mistral-small-2603*", both(Reasoning.OPTIONAL, true, true,
                 List.of("none", "high"), "none", Exposure.NATIVE), "openai");
         add(p, "mistral", "zai-glm-5-3*", ladder(Reasoning.ALWAYS, true, false,
@@ -272,6 +338,8 @@ public final class NaruThinkingPresets {
         add(p, "kimi", "kimi-k2.7-code*", none(Reasoning.ALWAYS, true, Exposure.NATIVE), "none");
         add(p, "kimi", "kimi-k3*", ladder(Reasoning.ALWAYS, true, false,
                 List.of("low", "high", "max"), "max", Exposure.NATIVE), "openai");
+        add(p, "kimi", "kimi-k3.2*", ladder(Reasoning.ALWAYS, true, false,
+                List.of("low", "medium", "high", "xhigh", "max"), "max", Exposure.NATIVE), "openai");
 
         // ── NVIDIA NIM ─────────────────────────────────────────────────────────
         add(p, "nvidia", "deepseek-ai/deepseek-v4-flash*", ladder(Reasoning.OPTIONAL, true, true,

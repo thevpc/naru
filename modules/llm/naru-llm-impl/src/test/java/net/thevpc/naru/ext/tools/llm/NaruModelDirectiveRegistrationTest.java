@@ -18,6 +18,7 @@ import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.registry.NaruDirectiveBase;
 import net.thevpc.naru.api.registry.NaruDirectiveCallContext;
+import net.thevpc.naru.api.registry.NaruModelDiscoveryIssue;
 import net.thevpc.naru.api.registry.NaruRegistry;
 import net.thevpc.naru.api.routine.NaruStmtResult;
 import net.thevpc.naru.api.routine.NaruStmtResultType;
@@ -65,6 +66,7 @@ public class NaruModelDirectiveRegistrationTest {
     private final Map<String, NaruModelProvider> instances = new LinkedHashMap<>();
     private final Map<String, NaruModelRegistration> registrations = new LinkedHashMap<>();
     private final List<NaruModelInfo> catalog = new ArrayList<>();
+    private final List<NaruModelDiscoveryIssue> discoveryIssues = new ArrayList<>();
     private final List<NMsg> logs = new ArrayList<>();
     private final List<NaruModelKey> listed = new ArrayList<>();
     private final String[] argument = {""};
@@ -90,6 +92,7 @@ public class NaruModelDirectiveRegistrationTest {
         instances.clear();
         registrations.clear();
         catalog.clear();
+        discoveryIssues.clear();
         listed.clear();
         logs.clear();
         argument[0] = "";
@@ -202,6 +205,8 @@ public class NaruModelDirectiveRegistrationTest {
                             return computeKeys();
                         case "modelsInfos":
                             return new ArrayList<>(catalog);
+                        case "modelDiscoveryIssues":
+                            return new ArrayList<>(discoveryIssues);
                         default:
                             return null;
                     }
@@ -855,6 +860,38 @@ public class NaruModelDirectiveRegistrationTest {
                 () -> "only the registration row gets a type annotation, got: " + out);
         Assertions.assertFalse(out.contains("qwen"),
                 "--provider must match by type and exclude other types, got: " + out);
+    }
+
+    @Test
+    public void listSurfacesProviderDiscoveryIssuesAndHint() {
+        Assertions.assertEquals(NaruStmtResultType.SUCCESS,
+                add("personal --provider=gemini").type());
+        discoveryIssues.add(new NaruModelDiscoveryIssue("personal",
+                NaruModelDiscoveryIssue.Kind.FAILED, "API key not set"));
+
+        NaruStmtResult res = run("list");
+        Assertions.assertEquals(NaruStmtResultType.ERROR, res.type(), () -> logged());
+        String out = logged();
+        Assertions.assertTrue(out.contains("Provider model discovery issues"), () -> out);
+        Assertions.assertTrue(out.contains("personal [failed]: API key not set"), () -> out);
+        Assertions.assertTrue(out.contains("configure --apiKey"), () -> out);
+    }
+
+    @Test
+    public void registeredSurfacesProviderDiscoveryIssuesAndHint() {
+        Assertions.assertEquals(NaruStmtResultType.SUCCESS,
+                add("personal --provider=gemini --apiKey=sk-test").type());
+        discoveryIssues.add(new NaruModelDiscoveryIssue("personal",
+                NaruModelDiscoveryIssue.Kind.EMPTY,
+                "Error fetching live models: HTTP 401 Unauthorized"));
+
+        NaruStmtResult res = run("registered");
+        Assertions.assertEquals(NaruStmtResultType.SUCCESS, res.type(), () -> logged());
+        String out = logged();
+        Assertions.assertTrue(out.contains("Provider model discovery issues"), () -> out);
+        Assertions.assertTrue(out.contains("personal [empty]"), () -> out);
+        Assertions.assertTrue(out.contains("HTTP 401 Unauthorized"), () -> out);
+        Assertions.assertTrue(out.contains("check --apiKey"), () -> out);
     }
 
     // ── autocomplete ─────────────────────────────────────────────────────────

@@ -87,4 +87,14 @@ public class NaruModelProtocolAnthropicCompat extends NaruModelProtocolBase {
             request.header("x-api-key", apiKey);
         }
     }
+
+    @Override
+    public NaruResponse chatStream(NaruModelRequest request, NaruModelContext context,
+                                   NaruStreamHandler handler) {
+        if (!capabilities.isStreaming()) {
+            return super.chatStream(request, context, handler);
+        }
+        return streamChat(request, context,
+                new NaruAnthropicStreamParser(providerName(), handler, model));
+    }
 }

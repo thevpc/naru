@@ -69,4 +69,15 @@ class PermissionsTextTest {
         String off = PermissionsText.describe(rule("deny-env").enabled(false));
         assertTrue(off.contains("(off)"), off);
     }
+
+    @Test
+    void recognisesApprovalRequestsAndExtractsTicketId() {
+        String text = "APPROVAL REQUIRED apr-12: agent:a1 may call tool run_shell (rule ask-shell)\n"
+                + "  ask an operator to run /approval approve apr-12 [--always] or /approval deny apr-12";
+        assertTrue(PermissionsText.isApprovalRequest(text), text);
+        assertEquals("apr-12", PermissionsText.approvalTicketId(text));
+        assertFalse(PermissionsText.isDenial(text));
+        assertFalse(PermissionsText.isApprovalRequest("ERROR: permission denied: ..."));
+        assertNull(PermissionsText.approvalTicketId("ordinary output"));
+    }
 }

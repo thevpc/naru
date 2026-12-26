@@ -10,9 +10,15 @@ package net.thevpc.naru.api.access;
  */
 public enum NaruAccessEffect {
     ALLOW,
-    DENY;
+    DENY,
+    /** Neither allowed nor denied yet: the caller must ask an operator. */
+    ASK;
 
     public boolean allows() {
         return this == ALLOW;
+    }
+
+    public boolean requiresApproval() {
+        return this == ASK;
     }
 }

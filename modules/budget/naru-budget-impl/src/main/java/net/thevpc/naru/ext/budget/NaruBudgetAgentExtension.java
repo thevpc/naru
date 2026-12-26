@@ -5,7 +5,9 @@ import net.thevpc.naru.api.registry.NaruAgentExtension;
 import net.thevpc.naru.ext.budget.store.NaruFileBudgetStore;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementReader;
+import net.thevpc.nuts.elem.NArrayElementBuilder;
 import net.thevpc.nuts.elem.NElementWriter;
+import net.thevpc.nuts.elem.NObjectElementBuilder;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.io.NPathOption;
 
@@ -31,6 +33,8 @@ public class NaruBudgetAgentExtension implements NaruAgentExtension {
     static final String PRICES_PATH = ".naru/config/budget-prices.tson";
     /** Transactions live under local: private, gitignorable, machine-local. */
     static final String STORE_PATH = ".naru/local/budget";
+    /** Caps are project policy, next to prices. */
+    static final String CAPS_PATH = ".naru/config/budget-caps.tson";
 
     private NaruWorkspace agent;
     private NPath openedProjectDir;
@@ -38,6 +42,8 @@ public class NaruBudgetAgentExtension implements NaruAgentExtension {
     private final NaruBudgetPriceTable priceTable = new NaruBudgetPriceTable();
     private boolean pricesLoaded;
     private boolean loadingPrices;
+    private final java.util.Map<String, NaruBudgetCap> caps = new java.util.LinkedHashMap<>();
+    private boolean capsLoaded;
 
     public NaruBudgetAgentExtension() {
         // every mutation of the shared table is persisted, so `price set` survives a
@@ -112,6 +118,60 @@ public class NaruBudgetAgentExtension implements NaruAgentExtension {
         }
     }
 
+    // ── cap persistence ─────────────────────────────────────────────────────
+
+    public synchronized java.util.Map<String, NaruBudgetCap> caps() {
+        ensureCapsLoaded();
+        return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(caps));
+    }
+
+    public synchronized void setCap(NaruBudgetCap cap) {
+        if (cap == null) return;
+        ensureCapsLoaded();
+        caps.put(cap.id(), cap);
+        saveCaps();
+    }
+
+    public synchronized NaruBudgetCap removeCap(String id) {
+        ensureCapsLoaded();
+        NaruBudgetCap removed = caps.remove(id);
+        if (removed != null) saveCaps();
+        return removed;
+    }
+
+    private synchronized void ensureCapsLoaded() {
+        if (capsLoaded) return;
+        capsLoaded = true;
+        NPath file = capsFile();
+        if (!file.isRegularFile()) return;
+        try {
+            NElement root = NElementReader.ofTson().read(file.readString());
+            NElement arr = root != null && root.isAnyArray() ? root
+                    : (root != null && root.isAnyObject() ? root.asObject().get().get("caps").orNull() : null);
+            if (arr != null && arr.isArray()) {
+                for (NElement e : arr.asArray().get()) {
+                    NaruBudgetCap c = NaruBudgetCap.ofElement(e);
+                    if (c != null) caps.put(c.id(), c);
+                }
+            }
+        } catch (Exception ex) {
+            // a corrupt cap file must not take the agent down
+        }
+    }
+
+    synchronized void saveCaps() {
+        if (agent == null) return;
+        NArrayElementBuilder arr = NElement.ofArrayBuilder();
+        for (NaruBudgetCap c : caps.values()) arr.add(c.toElement());
+        NElement root = NObjectElementBuilder.of().set("caps", arr.build()).build();
+        try {
+            capsFile().mkParentDirs().writeString(
+                    NElementWriter.ofTson().formatPlain(root) + "\n", NPathOption.CREATE);
+        } catch (Exception ex) {
+            // keep in-memory caps for this run
+        }
+    }
+
     // ── paths ────────────────────────────────────────────────────────────────
 
     private NPath projectDir() {
@@ -121,6 +181,10 @@ public class NaruBudgetAgentExtension implements NaruAgentExtension {
 
     NPath pricesFile() {
         return projectDir().resolve(PRICES_PATH);
+    }
+
+    NPath capsFile() {
+        return projectDir().resolve(CAPS_PATH);
     }
 
     /**

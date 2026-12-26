@@ -61,12 +61,12 @@ public final class NaruPermissionsBuiltins {
                 new NaruPermissionRule()
                         .id(NO_AGENT_POLICY_DIRECTIVE)
                         .resourceType(NaruResourceType.DIRECTIVE)
-                        .patterns("permission", "permissions")
+                        .patterns("permission", "permissions", "approval")
                         .actions(NaruAction.CALL)
                         .actorKind(NaruActorKind.AGENT)
                         .effect(NaruAccessEffect.DENY)
                         .source(NaruAccessPolicy.SOURCE_CORE)
-                        .description("an agent may not edit the access policy through /permission; "
+                        .description("an agent may not edit the access policy or decide approvals through /permission or /approval; "
                                 + "the gated permission_* tools are its path"),
                 new NaruPermissionRule()
                         .id(NO_AGENT_SECRET_FILES)

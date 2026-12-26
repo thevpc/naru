@@ -177,6 +177,15 @@ public interface NaruSessionExtension extends NComponent {
     default void beforeModelRequest(NaruTask task) {
     }
 
+    /**
+     * Optional pre-flight veto for a model call. Returning a non-null reason refuses
+     * the call before any transport is opened; returning null allows it. Used by the
+     * budget cap extension to enforce hard token limits.
+     */
+    default String refuseModelRequest(NaruTask task) {
+        return null;
+    }
+
     // ── durable state ────────────────────────────────────────────────────────
 
     /**

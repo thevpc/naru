@@ -502,8 +502,9 @@ public class NaruTitleExtension implements NaruSessionTitler {
         long completion = response == null ? 0 : response.getEvalTokens();
         long cacheWrite = response == null ? -1 : response.getCacheWriteTokens();
         long cacheRead = response == null ? -1 : response.getCacheReadTokens();
+        long thinking = response == null ? -1 : response.getThinkingTokens();
         caller.reportModelCallUsage(transport, model, prompt, completion, cacheWrite, cacheRead,
-                Map.of(USAGE_LABEL_KEY, USAGE_LABEL_VALUE), chronometer.stop().duration());
+                thinking, Map.of(USAGE_LABEL_KEY, USAGE_LABEL_VALUE), chronometer.stop().duration());
     }
 
     private static String describe(NaruModelConfig config) {

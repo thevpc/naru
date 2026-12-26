@@ -38,12 +38,20 @@ public final class NaruAccessDecision {
         return new NaruAccessDecision(false, NaruAccessEffect.DENY, rule, reason, null);
     }
 
+    public static NaruAccessDecision ask(NaruPermissionRule rule, String reason) {
+        return new NaruAccessDecision(false, NaruAccessEffect.ASK, rule, reason, null);
+    }
+
     public NaruAccessDecision withTrace(List<NaruAccessTrace> trace) {
         return new NaruAccessDecision(allowed, effect, matchedRule, reason, trace);
     }
 
     public boolean allowed() {
         return allowed;
+    }
+
+    public boolean requiresApproval() {
+        return effect == NaruAccessEffect.ASK;
     }
 
     public NaruAccessEffect effect() {
@@ -67,7 +75,8 @@ public final class NaruAccessDecision {
 
     @Override
     public String toString() {
-        return (allowed ? "ALLOW" : "DENY") + " (" + effect + ")"
+        String verb = allowed ? "ALLOW" : (requiresApproval() ? "ASK" : "DENY");
+        return verb + " (" + effect + ")"
                 + (matchedRule != null ? " rule=" + matchedRule.id() : " rule=<default>")
                 + (reason == null ? "" : " -- " + reason);
     }

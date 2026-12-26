@@ -13,6 +13,10 @@ import net.thevpc.naru.api.title.NaruSessionTitler;
 import net.thevpc.naru.api.title.NaruTitleException;
 import net.thevpc.naru.api.title.NaruTitleRequest;
 import net.thevpc.naru.api.util.NaruUtils;
+import net.thevpc.naru.api.store.NaruSessionIntegrity;
+import net.thevpc.naru.api.store.NaruSessionIntegrityReport;
+import net.thevpc.naru.api.store.NaruSessionScope;
+import net.thevpc.naru.api.store.NaruSessionStore;
 import net.thevpc.nuts.cmdline.*;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.text.NMsg;
@@ -49,6 +53,15 @@ public class NaruSessionDirective extends NaruDirectiveBase {
             @Override
             public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
                 return executeList(context, cmdLine);
+            }
+        });
+        register(new AbstractSubCommand("verify", NText.ofPlain("verify a saved session's integrity"),
+                new SubCommandHelp("[--repair] [--id=<prefix>|--name=<name>]",
+                        "check message references and task history; --repair drops dangling references only")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                return executeVerify(context, cmdLine);
             }
         });
         register(new AbstractSubCommand("rename", NText.ofPlain("rename a session")
@@ -216,6 +229,7 @@ public class NaruSessionDirective extends NaruDirectiveBase {
         String name;
         /** {@code --model=} for {@code /session title}; ignored by every other subcommand. */
         String model;
+        boolean repair;
         String error;
         final List<String> positionals = new ArrayList<>();
 
@@ -280,6 +294,9 @@ public class NaruSessionDirective extends NaruDirectiveBase {
                         ta.error = "missing value for " + a.image();
                         return ta;
                     }
+                } else if (a.key().equals("--repair")) {
+                    ta.repair = a.booleanValue();
+                    cmdLine.next();
                 } else {
                     ta.error = "unknown option " + a.image();
                     return ta;
@@ -936,6 +953,41 @@ public class NaruSessionDirective extends NaruDirectiveBase {
             target.live.copy();
             context.outln(NMsg.ofC("Loaded session copy : %s", target.live.name()));
             return NaruStmtResult.ofSuccess();
+        });
+    }
+
+    public NaruStmtResult executeVerify(SubCommandContext context, NCmdLine cmdLine) {
+        NaruTask task = context.task();
+        TargetArgs ta = parseTargetArgs(task, cmdLine);
+        if (ta.error != null) return fail(context, ta.error);
+        if (!ta.positionals.isEmpty()) {
+            return fail(context, "/session verify takes no positional arguments");
+        }
+        return withTarget(context, task, ta, target -> {
+            NaruSessionStore store;
+            try {
+                store = task.session().sessionStoreManager().sessionStore();
+            } catch (RuntimeException e) {
+                return fail(context, "no session store: " + e.getMessage());
+            }
+            NaruSessionScope scope = store.scopeOf(target.uuid).orNull();
+            if (scope == null) {
+                return fail(context, "session " + target.uuid + " is not saved in the store");
+            }
+            NaruSessionIntegrityReport report = NaruSessionIntegrity.verify(store, target.uuid, scope);
+            if (ta.repair && !report.clean()) {
+                report = NaruSessionIntegrity.repair(store, target.uuid, scope);
+            }
+            String summary = report.summary();
+            context.outln(NMsg.ofC("%s", summary));
+            for (NaruSessionIntegrityReport.Issue issue : report.issues()) {
+                context.outln(NMsg.ofC("  [%s] task=%d%s: %s", issue.kind(), issue.taskId(),
+                        issue.messageId() == null ? "" : " message=" + issue.messageId(), issue.detail()));
+            }
+            if (!report.clean()) {
+                return NaruStmtResult.of(NElement.of(summary), 1);
+            }
+            return NaruStmtResult.ofSuccess(report.toElement());
         });
     }
 

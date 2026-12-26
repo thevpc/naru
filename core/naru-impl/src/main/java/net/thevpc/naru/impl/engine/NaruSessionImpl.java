@@ -2783,11 +2783,19 @@ public class NaruSessionImpl implements NaruSession, NToElement {
     public void reportModelCallUsage(NaruTask task, NaruModelKey model, long promptTokens, long completionTokens,
                                    long cacheWriteTokens, long cacheReadTokens,
                                    Map<String, String> labels, NDuration duration) {
+        reportModelCallUsage(task, model, promptTokens, completionTokens, cacheWriteTokens,
+                cacheReadTokens, -1, labels, duration);
+    }
+
+    @Override
+    public void reportModelCallUsage(NaruTask task, NaruModelKey model, long promptTokens, long completionTokens,
+                                   long cacheWriteTokens, long cacheReadTokens, long thinkingTokens,
+                                   Map<String, String> labels, NDuration duration) {
         Map<String, String> useLabels = labels == null ? Map.of() : labels;
         for (NaruSessionUsageListener l : usageListeners) {
             try {
                 l.onModelCall(task, model, promptTokens, completionTokens, cacheWriteTokens, cacheReadTokens,
-                        useLabels, duration);
+                        thinkingTokens, useLabels, duration);
             } catch (Exception ex) {
                 log(NaruLogMode.SCRIPT, NMsg.ofC(
                         "usage listener %s failed on model call: %s", l.getClass().getSimpleName(), ex.getMessage()));

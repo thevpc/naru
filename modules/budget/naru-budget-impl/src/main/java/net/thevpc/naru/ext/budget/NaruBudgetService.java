@@ -5,7 +5,10 @@ import net.thevpc.naru.api.model.NaruModelKey;
 import net.thevpc.naru.api.model.NaruProviderRateLimitInfo;
 import net.thevpc.naru.ext.budget.store.NaruBudgetStoreQuery;
 
+import net.thevpc.naru.api.task.NaruTask;
+
 import java.util.List;
+import java.util.Map;
 
 /**
  * Running totals of token spend, per model and per user.
@@ -65,4 +68,14 @@ public interface NaruBudgetService {
      * The most recent rate-limit report per provider for this session.
      */
     List<NaruProviderRateLimitInfo> findProviderRateLimitInfos();
+
+    /** All configured caps for this project. */
+    Map<String, NaruBudgetCap> caps();
+
+    void setCap(NaruBudgetCap cap);
+
+    NaruBudgetCap unsetCap(String id);
+
+    /** Usage/limit status for every cap that applies to the given task's call labels. */
+    List<NaruBudgetCapStatus> capStatuses(NaruTask task);
 }

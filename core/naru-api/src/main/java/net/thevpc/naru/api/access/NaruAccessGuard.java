@@ -2,6 +2,7 @@ package net.thevpc.naru.api.access;
 
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.task.NaruTask;
+import net.thevpc.naru.api.registry.NaruRegistry;
 
 /**
  * The one call a domain makes to ask the session's policy about a resource.
@@ -51,6 +52,53 @@ public final class NaruAccessGuard {
         if (!decision.allowed()) {
             throw new NaruAccessDeniedException(decision);
         }
+    }
+
+    /** Whether a one-shot approval already covers this exact task/action/resource. */
+    public static boolean consumeApproval(NaruTask task, NaruResource resource, NaruAction action) {
+        if (task == null || task.session() == null || task.session().registry() == null) {
+            return false;
+        }
+        NaruApprovalBroker broker = task.session().registry()
+                .extension(NaruApprovalBroker.NAME, NaruApprovalBroker.class).orNull();
+        return broker != null && broker.consumeAllowance(task, resource, action);
+    }
+
+    /** Records an approval request for an {@code ASK} decision, or null when no broker is installed. */
+    public static NaruApprovalTicket requestApproval(NaruTask task, NaruResource resource,
+                                                     NaruAction action, NaruAccessDecision decision) {
+        if (task == null || task.session() == null || task.session().registry() == null) {
+            return null;
+        }
+        NaruApprovalBroker broker = task.session().registry()
+                .extension(NaruApprovalBroker.NAME, NaruApprovalBroker.class).orNull();
+        return broker == null ? null : broker.request(task, resource, action, decision);
+    }
+
+    /** A stable model-readable result telling the operator how to decide a pending ticket. */
+    public static String approvalMessage(NaruTask task, NaruResource resource, NaruAction action,
+                                         NaruAccessDecision decision, NaruApprovalTicket ticket) {
+        NaruActor actor = actorOf(task);
+        StringBuilder sb = new StringBuilder();
+        if (ticket == null) {
+            sb.append("ERROR: permission requires approval, but no approval broker is installed: ")
+                    .append(actor == null ? "actor <unknown>" : actor.toString())
+                    .append(" may ").append(action.id()).append(' ')
+                    .append(resource.type().id()).append(' ').append(resource.locator());
+            return sb.toString();
+        }
+        sb.append("APPROVAL REQUIRED ").append(ticket.id()).append(": ")
+                .append(actor == null ? "actor <unknown>" : actor.toString())
+                .append(" may ").append(action.id()).append(' ')
+                .append(resource.type().id()).append(' ').append(resource.locator());
+        NaruPermissionRule rule = decision == null ? null : decision.matchedRule().orNull();
+        if (rule != null) {
+            sb.append(" (rule ").append(rule.id()).append(')');
+        }
+        sb.append("\n  ask an operator to run /approval approve ")
+                .append(ticket.id()).append(" [--always] or /approval deny ")
+                .append(ticket.id());
+        return sb.toString();
     }
 
     /** The actor accountable for the work in flight, or {@code null} when there is no task. */

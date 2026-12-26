@@ -3,6 +3,7 @@ package net.thevpc.naru.ext.tools.llm;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.model.NaruThinkingCapability;
 import net.thevpc.naru.api.model.NaruThinkingPolicy;
+import net.thevpc.naru.api.model.NaruThinkingPresets;
 import net.thevpc.naru.api.model.NaruThinkingResolution;
 import net.thevpc.naru.api.model.NaruThinkingResolver;
 import net.thevpc.naru.api.model.NaruThinkingSetting;
@@ -39,7 +40,7 @@ public class NaruThinkingDirective extends NaruDirectiveBase {
     public NaruThinkingDirective() {
         super("thinking", "ai", "control model thinking/reasoning");
         register(new AbstractSubCommand("", NText.ofPlain("show or set the thinking setting"),
-                new SubCommandHelp("[<value>] [--session <value>] [--reset] [--policy=lenient|strict]",
+                new SubCommandHelp("[<value>] [--session <value>] [--reset] [--policy=lenient|strict] [--session --policy=…] [--global --policy=…]",
                         "value: default, off, auto, minimal, low, medium, high, max, "
                                 + "budget:<tokens>, native:<value>, native:effort=<value> or native:mode=<value>.\n"
                                 + "Without a value, shows the requested setting, its source, the model capability, "
@@ -49,6 +50,7 @@ public class NaruThinkingDirective extends NaruDirectiveBase {
                 NaruTask task = context.task();
                 String sessionValue = null;
                 boolean sessionSeen = false;
+                boolean globalSeen = false;
                 boolean reset = false;
                 String policy = null;
                 String value = null;
@@ -59,14 +61,17 @@ public class NaruThinkingDirective extends NaruDirectiveBase {
                         if ("--session".equals(key) || "-s".equals(key)) {
                             sessionSeen = true;
                             sessionValue = a.getStringValue().orElse(null);
-                            if (sessionValue == null && cmdLine.hasNext()) {
+                            if (sessionValue == null && cmdLine.hasNext()
+                                    && !cmdLine.peek().get().isOption()) {
                                 sessionValue = cmdLine.next().get().image();
                             }
+                        } else if ("--global".equals(key)) {
+                            globalSeen = true;
                         } else if ("--reset".equals(key)) {
                             reset = Boolean.TRUE.equals(a.booleanValue());
                         } else if ("--policy".equals(key)) {
                             policy = a.getStringValue().orElse(null);
-                            if (policy == null && cmdLine.hasNext()) {
+                            if (policy == null && cmdLine.hasNext() && !cmdLine.peek().get().isOption()) {
                                 policy = cmdLine.next().get().image();
                             }
                             if (!"lenient".equalsIgnoreCase(policy) && !"strict".equalsIgnoreCase(policy)) {
@@ -81,8 +86,29 @@ public class NaruThinkingDirective extends NaruDirectiveBase {
                         return fail(context, "unexpected argument '%s'", a.image());
                     }
                 }
+                if (globalSeen && policy == null) {
+                    return fail(context, "--global needs --policy=lenient|strict");
+                }
                 if (policy != null) {
-                    task.setTaskEnv(NaruThinkingPolicy.POLICY_KEY, NElement.ofString(policy.toLowerCase()));
+                    NaruThinkingPolicy pp = "strict".equalsIgnoreCase(policy)
+                            ? NaruThinkingPolicy.STRICT : NaruThinkingPolicy.LENIENT;
+                    if (globalSeen) {
+                        if (task.session() == null || task.session().agent() == null) {
+                            return fail(context, "no workspace is open for a global policy");
+                        }
+                        NaruThinkingPolicy.setGlobal(task.session().agent(), pp);
+                        context.outln(NMsg.ofC("Global thinking policy set to '%s'.", pp.wireName()));
+                        return NaruStmtResult.ofSuccess(NElement.of(pp.wireName()));
+                    }
+                    if (sessionSeen && sessionValue == null) {
+                        if (task.session() == null) {
+                            return fail(context, "no session is open for a session policy");
+                        }
+                        NaruThinkingPolicy.setSession(task.session(), pp);
+                        context.outln(NMsg.ofC("Session thinking policy set to '%s'.", pp.wireName()));
+                        return NaruStmtResult.ofSuccess(NElement.of(pp.wireName()));
+                    }
+                    NaruThinkingPolicy.set(task, pp);
                 }
                 NaruThinkingCapability capability = NaruThinkingSupport.capability(task);
                 if (sessionSeen) {
@@ -135,17 +161,32 @@ public class NaruThinkingDirective extends NaruDirectiveBase {
 
     private NaruStmtResult show(SubCommandContext context, NaruTask task) {
         NaruThinkingCapability capability = NaruThinkingSupport.capability(task);
+        NaruThinkingSupport.Lookup lookup = NaruThinkingSupport.lookup(task.session(), task.model(), false);
         NaruThinkingSetting requested = NaruThinkingSupport.setting(task);
         NaruThinkingResolution r = NaruThinkingSupport.resolution(task);
         context.outln(NMsg.ofC("thinking: %s", requested.format()));
         context.outln(NMsg.ofC("  source     : %s", NaruThinkingSupport.source(task)));
-        context.outln(NMsg.ofC("  capability : %s", NaruThinkingResolver.describe(capability)));
+        context.outln(NMsg.ofC("  capability : %s (%s)",
+                NaruThinkingResolver.describe(capability), NaruThinkingSupport.describeSource(lookup)));
         context.outln(NMsg.ofC("  effective  : %s", r.request().format()));
+        if (requested.isRank()
+                && r.request().depthType() == net.thevpc.naru.api.model.NaruThinkingRequest.DepthType.BUDGET) {
+            context.outln(NMsg.ofC("  budget     : %s tokens (rank %s via model.thinking.levelBudgets)",
+                    r.request().budget(), requested.rank().wireName()));
+        }
         context.outln(NMsg.ofC("  exactness  : thinking=%s, depth=%s",
                 r.request().thinkingExactness().name().toLowerCase(),
                 r.request().depthExactness().name().toLowerCase()));
-        context.outln(NMsg.ofC("  policy     : %s", NaruThinkingPolicy.from(task).name().toLowerCase()));
+        context.outln(NMsg.ofC("  policy     : %s (%s)",
+                NaruThinkingPolicy.from(task).wireName(), NaruThinkingPolicy.source(task)));
         context.outln(NMsg.ofC("  allowed    : %s", NaruThinkingResolver.allowedValues(capability)));
+        String stale = NaruThinkingSupport.presetStaleWarning(task);
+        if (stale != null) {
+            context.outln(NMsg.ofC("  warning: %s", stale).asWarning());
+        }
+        for (NaruThinkingPresets.Problem problem : NaruThinkingPresets.problems()) {
+            context.outln(NMsg.ofC("  warning: preset file %s", problem.describe()).asWarning());
+        }
         printWarnings(context, r);
         return NaruStmtResult.ofSuccess(r.toElement());
     }
@@ -171,7 +212,8 @@ public class NaruThinkingDirective extends NaruDirectiveBase {
         String prefix = wordIndex < words.length ? words[wordIndex] : "";
         List<NArgCompleteCandidate> out = new ArrayList<>();
         if (prefix.startsWith("-")) {
-            for (String option : new String[]{"--session", "--reset", "--policy=lenient", "--policy=strict"}) {
+            for (String option : new String[]{"--session", "--reset", "--global",
+                    "--policy=lenient", "--policy=strict"}) {
                 if (option.startsWith(prefix)) {
                     out.add(NArgCompleteCandidate.of(option));
                 }

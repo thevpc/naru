@@ -11,6 +11,8 @@ import net.thevpc.naru.desktop.ui.StatusDot;
 import net.thevpc.naru.desktop.ui.TaskPane;
 import net.thevpc.naru.desktop.ui.InspectorPane;
 import net.thevpc.naru.desktop.ui.PlanPane;
+import net.thevpc.naru.desktop.ui.PermissionsPane;
+import net.thevpc.naru.desktop.ui.ApprovalsPane;
 import net.thevpc.naru.desktop.ui.TranscriptPane;
 import net.thevpc.naru.desktop.ui.UiPalette;
 import net.thevpc.naru.desktop.ui.WorkbenchPane;
@@ -131,6 +133,10 @@ public final class MainWindow extends JFrame {
     };
     /** The sessions sidebar, kept so its width can follow the interface size like everything else. */
     private JPanel sessionRailPanel;
+    /** The cached view of the currently shown session; null on welcome/hibernated previews. */
+    private SessionView activeView;
+    /** Bumped whenever theme or interface size changes, so cached views know to update their UI. */
+    private long appearanceEpoch;
     private final javax.swing.JTextField sessionFilter = new javax.swing.JTextField();
     private final List<SessionEntry> sessions = new ArrayList<>();
     /**
@@ -154,6 +160,8 @@ public final class MainWindow extends JFrame {
     private WorkbenchPane workbench;
     private InspectorPane inspector;
     private PlanPane planPane;
+    private PermissionsPane permissionsPane;
+    private ApprovalsPane approvalsPane;
     private NaruSessionModel session;
     private InteractionHost host;
     private boolean maximized;
@@ -254,7 +262,7 @@ public final class MainWindow extends JFrame {
     private java.awt.Rectangle restoredBounds;
     /** The frame cursor already asked for, so hovering an edge does not re-send the same request. */
     private Cursor appliedCursor;
-    private final JLabel taskScopeHeader = new JLabel("No task selected");
+    private JLabel taskScopeHeader = new JLabel("No task selected");
     private NaruSessionModel.Listener selectionSync;
     private NaruSessionModel.Listener loadingListener;
     private NaruSessionModel.Listener sessionListSync;
@@ -287,7 +295,7 @@ public final class MainWindow extends JFrame {
                 // The window goes away first: the teardown below can take a while (a save stops
                 // the world, a toolset close may kill a server process) and it used to run right
                 // here on the EDT — the app froze on close and never reached the exit below.
-                disposeSessionViews();
+                disposeAllSessionViews();
                 dispose();
                 List<NaruSessionModel> closing = new ArrayList<>();
                 for (SessionEntry entry : sessions) {
@@ -328,7 +336,12 @@ public final class MainWindow extends JFrame {
                 // rename or delete it without starting its engine; opening is a separate action.
                 if (item != null && item.model != null && item.model != session) {
                     long generation = ++sessionSwitchGeneration;
-                    showLoading("Opening " + item.toString() + "…");
+                    // An already-booted session is local state: showing its cached panes is not a
+                    // load, and putting the full-window glass pane over it repaints the menus and
+                    // chrome for no reason. Only a still-booting session gets the overlay.
+                    if (item.model.isBooting()) {
+                        showLoading("Opening " + item.toString() + "…");
+                    }
                     Timer switchDelay = new Timer(70, event -> {
                         if (generation == sessionSwitchGeneration) activateSession(item);
                     });
@@ -733,6 +746,11 @@ public final class MainWindow extends JFrame {
 
     /** Reapply the active look-and-feel to UI pieces that use custom renderers or a glass pane. */
     public void refreshThemePalette() {
+        appearanceEpoch++;
+        refreshActiveThemePalette();
+    }
+
+    private void refreshActiveThemePalette() {
         TextAreas.refreshThemeColors(getContentPane());
         java.awt.Color surface = javax.swing.UIManager.getColor("Panel.background");
         if (surface != null) { center.setBackground(surface); loadingPanel.setBackground(surface); }
@@ -1828,6 +1846,13 @@ public final class MainWindow extends JFrame {
      * header as soon as the sidebar groups, and a header cannot be opened or typed into.
      */
     private void selectFirstSessionRow() {
+        // Catalog listings finish asynchronously and used to steal the selection from whatever
+        // session the reader had already chosen/opened. Only select a first row when no session
+        // row is selected yet; a group header is not a session the window can open.
+        SessionEntry current = sessionList.getSelectedValue();
+        if (current != null && !current.isGroup()) {
+            return;
+        }
         DefaultListModel<SessionEntry> model = sessionRows;
         for (int i = 0; i < model.size(); i++) {
             if (!model.get(i).isGroup()) {
@@ -2004,7 +2029,6 @@ public final class MainWindow extends JFrame {
 
     private void activateSession(SessionEntry selected) {
         if (selected == null || selected.isGroup()) return;
-        disposeSessionViews();
         if (selected.model == null) {
             InteractionHost selectedHost = new InteractionHost();
             selectedHost.startFlushTimer();
@@ -2021,42 +2045,86 @@ public final class MainWindow extends JFrame {
             }, selected.projectDir, selectedHost, selected.id, selected.scope);
             selected.model.start();
         }
+        SessionView cached = selected.view;
+        if (cached == null) {
+            cached = buildSessionView(selected);
+            selected.view = cached;
+        }
         session = selected.model;
         host = selected.host;
-        loadingListener = () -> {
-            if (selected.model.isBooting()) showLoading("Opening " + selected.toString() + "…");
-            else { hideLoading(); if (selected.model == session) showActiveSession(selected.toString(), selected); }
-            if (selected.model.session() != null) {
-                selected.id = selected.model.session().uuid();
+        showSessionView(cached);
+        if (selected.model.isBooting()) showLoading("Opening " + selected.toString() + "…"); else hideLoading();
+    }
+
+    /**
+     * Build all panes for one session once. The view stays cached on its {@link SessionEntry};
+     * selecting that session again swaps the same components back in instead of disposing and
+     * rebuilding every pane (which made one selection read as a full-window redraw).
+     */
+    private SessionView buildSessionView(SessionEntry selected) {
+        NaruSessionModel model = selected.model;
+        if (session != model) {
+            session = model;
+        }
+        host = selected.host;
+        // reset the active-view fields before sideTabs()/syncPlanTab() seed them
+        inspector = null;
+        planPane = null;
+        permissionsPane = null;
+        approvalsPane = null;
+        sideTabs = null;
+        inspectorTabs = null;
+        SessionView view = new SessionView(model, selected);
+        view.loadingListener = () -> {
+            if (model.isBooting()) {
+                if (session == model) showLoading("Opening " + selected.toString() + "…");
+            } else if (session == model) {
+                hideLoading();
+                showActiveSession(selected.toString(), selected);
             }
-            syncPlanTab();
-            sessionList.repaint();
+            if (model.session() != null) {
+                selected.id = model.session().uuid();
+            }
+            if (session == model) {
+                syncPlanTab();
+                sessionList.repaint();
+            }
         };
-        selected.model.addListener(loadingListener);
-        if (selected.model.isBooting()) showLoading("Opening " + selected.toString() + "…");
-        sessionListSync = sessionList::repaint;
-        selected.model.addListener(sessionListSync);
-        transcript = new TranscriptPane(session);
+        model.addListener(view.loadingListener);
+        view.sessionListSync = () -> {
+            if (session == model) sessionList.repaint();
+        };
+        model.addListener(view.sessionListSync);
+        TranscriptPane transcript = view.transcript = new TranscriptPane(model);
         transcript.setTaskFilter(Long.MIN_VALUE);
         transcript.setMessageActionHandler(value -> {
             if (net.thevpc.naru.desktop.ui.TranscriptPane.CHOOSE_MODEL_ACTION.equals(value)) {
-                if (input != null) input.openModelPicker();
+                if (view.input != null) view.input.openModelPicker();
             } else {
-                session.submitMessageAction(value);
+                model.submitMessageAction(value);
             }
         });
-        sessionLogPane = new TranscriptPane(session, false);
-        sessionLogPane.setTaskFilter(Long.MIN_VALUE);
+        view.sessionLogPane = new TranscriptPane(model, false);
+        view.sessionLogPane.setTaskFilter(Long.MIN_VALUE);
         transcript.setJumpToPermissions(ruleId -> openPermissions(ruleId));
-        input = new InputPane(session, this::showToolTags);
-        statusBar = new StatusBar(session);
-        TaskPane tasks = new TaskPane(session);
-        taskPane = tasks;
+        transcript.setJumpToApproval(ticketId -> openApproval(ticketId));
+        InputPane input = view.input = new InputPane(model, this::showToolTags);
+        StatusBar status = view.statusBar = new StatusBar(model);
+        TaskPane tasks = view.taskPane = new TaskPane(model);
+        JLabel scopeHeader = view.taskScopeHeader = new JLabel("No task selected");
+        taskScopeHeader = scopeHeader;
         JTabbedPane conversationViews = new JTabbedPane();
-        conversationTabs = conversationViews;
+        view.conversationTabs = conversationViews;
         conversationViews.addTab("Conversation", transcript);
-        conversationViews.addTab("Logs", sessionLogPane);
-        JTabbedPane taskTools = sideTabs(session);
+        conversationViews.addTab("Logs", view.sessionLogPane);
+        JTabbedPane taskTools = sideTabs(model);
+        view.sideTabs = taskTools;
+        view.inspectorTabs = inspectorTabs;
+        view.inspector = inspector;
+        view.workbench = workbench;
+        view.planPane = planPane;
+        view.permissionsPane = permissionsPane;
+        view.approvalsPane = approvalsPane;
         // the inspector tables and the plan board need more room than a session row: without a
         // width of its own the column was squeezed until its placeholder text was cut off
         taskTools.setPreferredSize(new java.awt.Dimension(railWidth() * 3 / 2, 100));
@@ -2064,18 +2132,20 @@ public final class MainWindow extends JFrame {
         tasks.setTaskSelectionListener(id -> {
             transcript.setTaskFilter(id);
             input.setSelectedTaskId(id);
-            taskScopeHeader.setText(id < 0 ? "No task selected" : "Task #" + id);
-            if (workbench != null) workbench.setSelectedTaskId(id);
+            scopeHeader.setText(id < 0 ? "No task selected" : "Task #" + id);
+            if (view.workbench != null) view.workbench.setSelectedTaskId(id);
             // the inspector carries the tools table too, so one call scopes both to this task
-            if (inspector != null) inspector.setSelectedTaskId(id);
+            if (view.inspector != null) view.inspector.setSelectedTaskId(id);
             conversationViews.setSelectedIndex(0);
         });
-        selectionSync = () -> {
-            net.thevpc.naru.api.agent.NaruInputRequest pending = session.pendingRequest();
+        view.selectionSync = () -> {
+            if (session != model) return;
+            net.thevpc.naru.api.agent.NaruInputRequest pending = model.pendingRequest();
             if (pending != null) tasks.selectTask(pending.task().id());
         };
-        session.addListener(selectionSync);
-        JSplitPane sessionAndConversation = SplitPanes.horizontal(sessionRail(tasks), conversationViews);
+        model.addListener(view.selectionSync);
+        JPanel railHost = view.railHost = new JPanel(new BorderLayout());
+        JSplitPane sessionAndConversation = SplitPanes.horizontal(railHost, conversationViews);
         sessionAndConversation.setResizeWeight(0.33);
         JSplitPane whole = SplitPanes.horizontal(sessionAndConversation, taskTools);
         whole.setResizeWeight(0.78);
@@ -2106,19 +2176,130 @@ public final class MainWindow extends JFrame {
                         total - location - conversationAndComposer.getDividerSize());
             }
         });
-        placeComposer(conversationAndComposer);
-        composerSplit = conversationAndComposer;
-        JPanel body = new JPanel(new BorderLayout());
+        conversationAndComposer.setDividerLocation(0.7);
+        view.composerSplit = conversationAndComposer;
+        JPanel body = view.body = new JPanel(new BorderLayout());
         body.add(conversationAndComposer, BorderLayout.CENTER);
         // the footer, not a header: the reader's eye is on the composer above this row, and the
         // session, the model and the turn state belong where that eye already lands
-        body.add(statusBar, BorderLayout.SOUTH);
-        center.removeAll(); center.setLayout(new BorderLayout()); center.add(body, BorderLayout.CENTER);
-        center.revalidate(); center.repaint();
-        showActiveSession(selected.toString(), selected);
-        tasks.sessionModelChanged();
+        body.add(status, BorderLayout.SOUTH);
+        view.epoch = appearanceEpoch;
+        // listeners reference the active-view fields set during construction; keep the view in
+        // sync when its own model changes a task selection through the window's public helpers
+        return view;
+    }
+
+    /** Make {@code view}'s cached panes the active fields and put them back in the window. */
+    private void showSessionView(SessionView view) {
+        // detach the rail first: sessionList is a single shared widget and will be parented to
+        // the rail built for this view below
+        if (activeView != null && activeView != view) {
+            activeView.railHost.removeAll();
+        }
+        activeView = view;
+        session = view.model;
+        host = view.entry.host;
+        transcript = view.transcript;
+        sessionLogPane = view.sessionLogPane;
+        input = view.input;
+        statusBar = view.statusBar;
+        taskPane = view.taskPane;
+        workbench = view.workbench;
+        inspector = view.inspector;
+        inspectorTabs = view.inspectorTabs;
+        planPane = view.planPane;
+        permissionsPane = view.permissionsPane;
+        approvalsPane = view.approvalsPane;
+        sideTabs = view.sideTabs;
+        conversationTabs = view.conversationTabs;
+        composerSplit = view.composerSplit;
+        taskScopeHeader = view.taskScopeHeader;
+        loadingListener = view.loadingListener;
+        sessionListSync = view.sessionListSync;
+        selectionSync = view.selectionSync;
+        boolean appearanceChanged = view.epoch != appearanceEpoch;
+        if (appearanceChanged) {
+            SwingUtilities.updateComponentTreeUI(view.body);
+            view.epoch = appearanceEpoch;
+        }
+        // A fresh rail carries the shared session list and this session's task monitor.
+        view.railHost.removeAll();
+        view.railHost.add(sessionRail(view.taskPane), BorderLayout.CENTER);
+        view.railHost.revalidate();
+        center.removeAll();
+        center.setLayout(new BorderLayout());
+        center.add(view.body, BorderLayout.CENTER);
+        center.revalidate();
+        center.repaint();
+        if (appearanceChanged) {
+            refreshActiveThemePalette();
+        }
+        syncPlanTab();
+        view.planPane = planPane;
+        view.taskPane.sessionModelChanged();
+        showActiveSession(view.entry.toString(), view.entry);
         sessionList.repaint();
-        if (selected.model.isBooting()) showLoading("Opening " + selected.toString() + "…"); else hideLoading();
+        if (composerPaneHeight >= 0) {
+            placeComposer(view.composerSplit);
+        }
+    }
+
+    /** Stop showing the active session's panes without destroying them; they stay cached. */
+    private void detachActiveView() {
+        if (activeView != null) {
+            activeView.railHost.removeAll();
+            activeView.railHost.revalidate();
+        }
+        activeView = null;
+        session = null;
+        host = null;
+        transcript = null;
+        sessionLogPane = null;
+        input = null;
+        statusBar = null;
+        taskPane = null;
+        workbench = null;
+        inspector = null;
+        inspectorTabs = null;
+        planPane = null;
+        permissionsPane = null;
+        approvalsPane = null;
+        sideTabs = null;
+        conversationTabs = null;
+        composerSplit = null;
+        loadingListener = null;
+        sessionListSync = null;
+        selectionSync = null;
+    }
+
+    /** Tear down one cached session view and remove its listeners from the model. */
+    private void disposeSessionView(SessionView view) {
+        if (view == null) return;
+        NaruSessionModel model = view.model;
+        if (view.loadingListener != null) model.removeListener(view.loadingListener);
+        if (view.sessionListSync != null) model.removeListener(view.sessionListSync);
+        if (view.selectionSync != null) model.removeListener(view.selectionSync);
+        if (view.transcript != null) view.transcript.dispose();
+        if (view.sessionLogPane != null) view.sessionLogPane.dispose();
+        if (view.input != null) view.input.dispose();
+        if (view.statusBar != null) view.statusBar.dispose();
+        if (view.taskPane != null) view.taskPane.dispose();
+        if (view.inspector != null) view.inspector.dispose();
+        if (view.planPane != null) view.planPane.dispose();
+        if (view.permissionsPane != null) view.permissionsPane.dispose();
+        if (view.approvalsPane != null) view.approvalsPane.dispose();
+        view.railHost.removeAll();
+        if (activeView == view) detachActiveView();
+    }
+
+    private void disposeAllSessionViews() {
+        if (activeView != null) detachActiveView();
+        for (SessionEntry entry : sessions) {
+            if (entry.view != null) {
+                disposeSessionView(entry.view);
+                entry.view = null;
+            }
+        }
     }
 
     /**
@@ -2429,12 +2610,10 @@ public final class MainWindow extends JFrame {
     }
 
     private void showHibernatedSession(SessionEntry entry) {
-        disposeSessionViews();
-        // The engine may still be open in the background. This preview is only the active
-        // workspace binding, so clear the UI's active reference; selecting that open row again
-        // must rebuild its components on a single click.
-        session = null;
-        host = null;
+        // Keep the active session's panes cached; selecting a closed row only swaps the centre
+        // for the preview and must not throw away a live session's transcript/input just because
+        // another row was clicked.
+        detachActiveView();
         JPanel preview = new JPanel(new BorderLayout(12, 12));
         preview.setBorder(BorderFactory.createEmptyBorder(28, 32, 28, 32));
         JLabel title = new JLabel("Session is closed");
@@ -2473,6 +2652,9 @@ public final class MainWindow extends JFrame {
         final net.thevpc.naru.api.store.NaruSessionScope scope;
         final NPath projectDir;
         final net.thevpc.naru.api.agent.NaruResourceInfo savedInfo;
+        /** Cached panes for this open session, so switching back does not rebuild the window. */
+        SessionView view;
+
         NaruSessionModel model;
         InteractionHost host;
         /**
@@ -2581,6 +2763,39 @@ public final class MainWindow extends JFrame {
         }
     }
 
+    /** Every widget a single open session owns, kept alive while the user looks at another one. */
+    private static final class SessionView {
+        final NaruSessionModel model;
+        final SessionEntry entry;
+        JPanel body;
+        JPanel railHost;
+        TranscriptPane transcript;
+        TranscriptPane sessionLogPane;
+        InputPane input;
+        StatusBar statusBar;
+        TaskPane taskPane;
+        WorkbenchPane workbench;
+        InspectorPane inspector;
+        PlanPane planPane;
+        PermissionsPane permissionsPane;
+        ApprovalsPane approvalsPane;
+        JTabbedPane conversationTabs;
+        JTabbedPane sideTabs;
+        JTabbedPane inspectorTabs;
+        JSplitPane composerSplit;
+        JLabel taskScopeHeader;
+        NaruSessionModel.Listener loadingListener;
+        NaruSessionModel.Listener sessionListSync;
+        NaruSessionModel.Listener selectionSync;
+        long epoch;
+
+        SessionView(NaruSessionModel model, SessionEntry entry) {
+            this.model = model;
+            this.entry = entry;
+            this.epoch = -1;
+        }
+    }
+
     private JTabbedPane sideTabs;
     private JTabbedPane conversationTabs;
     /** The inspector's own strip: Tools, Requests, Context, Budget and Skills are its children. */
@@ -2599,12 +2814,14 @@ public final class MainWindow extends JFrame {
         taskScopeHeader.setBorder(BorderFactory.createEmptyBorder(8, 12, 4, 12));
         net.thevpc.naru.desktop.ui.UiFonts.apply(taskScopeHeader, net.thevpc.naru.desktop.ui.UiFonts.SECONDARY,
                 java.awt.Font.BOLD);
-        // HTML so the sentence wraps to the column instead of being clipped by it
-        JLabel pendingPermissions = new JLabel("<html><div style='text-align:center'>"
-                + "Per-task permissions and approvals will appear here.</div></html>", JLabel.CENTER);
-        pendingPermissions.setBorder(BorderFactory.createEmptyBorder(0, 16, 0, 16));
-        pendingPermissions.setForeground(net.thevpc.naru.desktop.ui.UiPalette.muted());
-        taskPermissions.add(pendingPermissions, BorderLayout.CENTER);
+        // Human-in-the-loop lives here: pending ASK approvals on top, the editable rules below.
+        // Both panes talk to the same live session models the console directives use.
+        permissionsPane = new PermissionsPane(session);
+        approvalsPane = new ApprovalsPane(session);
+        JSplitPane permissionSplit = SplitPanes.vertical(approvalsPane, permissionsPane);
+        permissionSplit.setResizeWeight(0.4);
+        permissionSplit.setDividerLocation(0.4);
+        taskPermissions.add(permissionSplit, BorderLayout.CENTER);
         tabs.addTab("Permissions", taskPermissions);
         // the tools table lives inside Inspect now: it is an inspection surface, and beside the
         // requests table its columns and its detail zone read as one instrument instead of two
@@ -2626,6 +2843,8 @@ public final class MainWindow extends JFrame {
         // One pixel of underline vanishes in a strip that wraps to two rows.
         tabs.putClientProperty("JTabbedPane.tabSelectionHeight", 3);
         this.sideTabs = tabs;
+        this.permissionsPane = permissionsPane;
+        this.approvalsPane = approvalsPane;
         syncPlanTab();
         return tabs;
     }
@@ -2660,10 +2879,12 @@ public final class MainWindow extends JFrame {
             tabs.insertTab("Plan", null, planPane, null, 0);
             TabGlyphs.decorate(tabs, 0, TabGlyphs.Kind.PLAN,
                     "what the run is for, step by step");
+            if (activeView != null && activeView.model == current) activeView.planPane = planPane;
         } else if (!available && index >= 0) {
             tabs.remove(index);
             if (planPane != null) {
                 planPane.dispose();
+                if (activeView != null && activeView.planPane == planPane) activeView.planPane = null;
                 planPane = null;
             }
         }
@@ -2679,6 +2900,19 @@ public final class MainWindow extends JFrame {
         // denial jump the pane advertises switched to no tab at all
         if (!selectSideTab("Permissions")) {
             return;
+        }
+        if (ruleId != null && permissionsPane != null) {
+            permissionsPane.selectRule(ruleId);
+        }
+    }
+
+    /** Jump from an approval request card to the pending ticket in the Permissions tab. */
+    public void openApproval(String ticketId) {
+        if (!selectSideTab("Permissions")) {
+            return;
+        }
+        if (ticketId != null && approvalsPane != null) {
+            approvalsPane.selectTicket(ticketId);
         }
     }
 
@@ -2764,7 +2998,12 @@ public final class MainWindow extends JFrame {
      * the right row rather than merely switched tabs.
      */
     public String selectedPermissionRule() {
-        return null;
+        return permissionsPane == null ? null : permissionsPane.selectedRuleId();
+    }
+
+    /** The approval ticket currently selected in the Permissions tab, for smoke/gate jumps. */
+    public String selectedApprovalTicket() {
+        return approvalsPane == null ? null : approvalsPane.selectedTicketId();
     }
 
     /**
@@ -2779,7 +3018,13 @@ public final class MainWindow extends JFrame {
     private void hibernateSession(SessionEntry active) {
         if (active == null || active.model == null || active.model.isBooting()) return;
         boolean wasActive = active.model == session;
-        disposeSessionViews();
+        if (wasActive) {
+            detachActiveView();
+        }
+        if (active.view != null) {
+            disposeSessionView(active.view);
+            active.view = null;
+        }
         active.model.shutdown();
         // shutdown() returns before the engine teardown finishes; the row keeps the model so the
         // next activation and a delete can wait for that teardown rather than race its save
@@ -2842,31 +3087,6 @@ public final class MainWindow extends JFrame {
                 }
             }
         }.execute();
-    }
-
-    private void disposeSessionViews() {
-        if (session != null && loadingListener != null) session.removeListener(loadingListener);
-        if (session != null && sessionListSync != null) session.removeListener(sessionListSync);
-        loadingListener = null; sessionListSync = null;
-        if (session != null && selectionSync != null) session.removeListener(selectionSync);
-        selectionSync = null;
-        if (transcript != null) {
-            transcript.dispose();
-            transcript = null;
-        }
-        if (sessionLogPane != null) { sessionLogPane.dispose(); sessionLogPane = null; }
-        // panes listen to models the session owns, so they unsubscribe before the shutdown
-        // rather than leaving a listener on a model that is about to fire one last time
-        if (taskPane != null) { taskPane.dispose(); taskPane = null; }
-        if (inspector != null) { inspector.dispose(); inspector = null; }
-        if (planPane != null) { planPane.dispose(); planPane = null; }
-        workbench = null;
-        if (input != null) { input.dispose(); input = null; }
-        if (statusBar != null) { statusBar.dispose(); statusBar = null; }
-        composerSplit = null;
-        sideTabs = null;
-        conversationTabs = null;
-        inspectorTabs = null;
     }
 
     public NaruSessionModel session() {

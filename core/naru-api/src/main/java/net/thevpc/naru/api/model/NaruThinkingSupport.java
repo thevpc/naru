@@ -33,9 +33,75 @@ public final class NaruThinkingSupport {
 
     /**
      * A capability plus where it came from and whether it was available without
-     * a probe. One lookup for the resolver, UI, directive and model-switch path.
+     * a probe. For a preset lookup {@code asOf} carries the row's verification
+     * date (or null when the row did not state one).
      */
-    public record Lookup(NaruThinkingCapability capability, String source, boolean cached) {
+    public record Lookup(NaruThinkingCapability capability, String source, boolean cached, String asOf) {
+        public Lookup(NaruThinkingCapability capability, String source, boolean cached) {
+            this(capability, source, cached, null);
+        }
+    }
+
+    /** Max preset age in days before `/thinking` warns; set to 0 or negative to disable. */
+    public static final String PRESET_MAX_AGE_DAYS_KEY = "model.thinking.presetMaxAgeDays";
+    public static final int DEFAULT_PRESET_MAX_AGE_DAYS = 180;
+
+    /** How far a preset row may age before it is reported as stale. */
+    public static int presetMaxAgeDays(NaruTask task) {
+        NOptional<NElement> v = task == null ? null : NaruTaskConfig.find(task, PRESET_MAX_AGE_DAYS_KEY);
+        if (v == null || !v.isPresent() || v.orNull() == null) {
+            return DEFAULT_PRESET_MAX_AGE_DAYS;
+        }
+        try {
+            return Integer.parseInt(NaruTaskConfig.toText(v.orNull()).trim());
+        } catch (RuntimeException e) {
+            return DEFAULT_PRESET_MAX_AGE_DAYS;
+        }
+    }
+
+    /** The source label a host shows: {@code preset (as of 2026-12-06)} when a date exists. */
+    public static String describeSource(Lookup lookup) {
+        if (lookup == null) {
+            return "fallback";
+        }
+        String source = lookup.source() == null || lookup.source().isBlank() ? "fallback" : lookup.source();
+        String asOf = lookup.asOf();
+        return asOf == null || asOf.isBlank() ? source : source + " (as of " + asOf + ")";
+    }
+
+    /**
+     * Warn when the matched preset row is older than the configured threshold.
+     * Returns null when the capability did not come from a dated preset, the date
+     * cannot be read, the threshold is disabled, or the row is still fresh enough.
+     */
+    public static String presetStaleWarning(NaruTask task) {
+        return presetStaleWarning(task, java.time.LocalDate.now());
+    }
+
+    static String presetStaleWarning(NaruTask task, java.time.LocalDate today) {
+        if (task == null || today == null) {
+            return null;
+        }
+        int maxDays = presetMaxAgeDays(task);
+        if (maxDays <= 0) {
+            return null;
+        }
+        Lookup lookup = lookup(task.session(), task.model(), false);
+        if (!"preset".equals(lookup.source()) || lookup.asOf() == null || lookup.asOf().isBlank()) {
+            return null;
+        }
+        java.time.LocalDate asOf;
+        try {
+            asOf = java.time.LocalDate.parse(lookup.asOf().trim());
+        } catch (RuntimeException e) {
+            return null;
+        }
+        long age = java.time.temporal.ChronoUnit.DAYS.between(asOf, today);
+        if (age <= maxDays) {
+            return null;
+        }
+        return "preset as of " + lookup.asOf() + " is " + age + " days old (threshold "
+                + maxDays + "); verify it against the provider";
     }
 
     /** The capability of the model this task currently resolves. */
@@ -86,27 +152,31 @@ public final class NaruThinkingSupport {
             try {
                 NaruModelCapabilities cached = provider.cachedCapabilities(model.model(),
                         NaruModelContext.of(session)).orNull();
-                if (cached != null && (cached.thinkingCapability().thinkingKind()
-                        != NaruThinkingCapability.ThinkingKind.NONE
-                        || cached.thinkingCapability().depthKind()
-                        != NaruThinkingCapability.DepthKind.NONE
-                        || cached.thinkingCapability().reasoning()
-                        != NaruThinkingCapability.Reasoning.NEVER)) {
+                if (cached != null) {
                     NaruThinkingCapability detected = cached.thinkingCapability();
-                    // A provider catalogue that only knows “thinking yes/no” (OpenRouter,
-                    // legacy Ollama) must not overrule a more precise preset for that model.
-                    if (detected.thinkingKind() == NaruThinkingCapability.ThinkingKind.TOGGLE
-                            && detected.depthKind() == NaruThinkingCapability.DepthKind.NONE) {
-                        NaruThinkingPresets.Match p = NaruThinkingPresets.forModel(
-                                provider.type(), model.model());
-                        if (p != null && (p.capability().thinkingKind()
-                                != NaruThinkingCapability.ThinkingKind.NONE
-                                || p.capability().depthKind()
-                                != NaruThinkingCapability.DepthKind.NONE)) {
-                            return new Lookup(p.capability().withWire(p.wire()), "preset", true);
+                    boolean emptyResult = detected.thinkingKind() == NaruThinkingCapability.ThinkingKind.NONE
+                            && detected.depthKind() == NaruThinkingCapability.DepthKind.NONE
+                            && detected.reasoning() == NaruThinkingCapability.Reasoning.NEVER;
+                    // Ollama's /api/show cache is only populated by a successful probe,
+                    // so even a no-thinking answer is authoritative. Other providers may
+                    // cache a coarse "no idea" and must fall through to the preset table.
+                    boolean ollamaProbed = "ollama".equalsIgnoreCase(provider.type());
+                    if (!emptyResult || ollamaProbed) {
+                        // A provider catalogue that only knows “thinking yes/no” (OpenRouter,
+                        // legacy Ollama) must not overrule a more precise preset for that model.
+                        if (detected.thinkingKind() == NaruThinkingCapability.ThinkingKind.TOGGLE
+                                && detected.depthKind() == NaruThinkingCapability.DepthKind.NONE) {
+                            NaruThinkingPresets.Match p = NaruThinkingPresets.forModel(
+                                    provider.type(), model.model());
+                            if (p != null && (p.capability().thinkingKind()
+                                    != NaruThinkingCapability.ThinkingKind.NONE
+                                    || p.capability().depthKind()
+                                    != NaruThinkingCapability.DepthKind.NONE)) {
+                                return new Lookup(p.capability().withWire(p.wire()), "preset", true, p.asOf());
+                            }
                         }
+                        return withPresetWire(detected, provider.type(), model.model(), "autodetect");
                     }
-                    return withPresetWire(detected, provider.type(), model.model(), "autodetect");
                 }
             } catch (RuntimeException ignored) {
             }
@@ -129,7 +199,7 @@ public final class NaruThinkingSupport {
             preset = NaruThinkingPresets.forModel(registration.protocol().get(), model.model());
         }
         if (preset != null) {
-            return new Lookup(preset.capability().withWire(preset.wire()), "preset", true);
+            return new Lookup(preset.capability().withWire(preset.wire()), "preset", true, preset.asOf());
         }
 
         // 4. probe only when explicitly allowed (model-switch background path)
@@ -162,7 +232,8 @@ public final class NaruThinkingSupport {
         }
         NaruThinkingPresets.Match preset = NaruThinkingPresets.forModel(providerType, model);
         String wire = preset == null ? null : preset.wire();
-        return new Lookup(wire == null ? capability : capability.withWire(wire), source, true);
+        return new Lookup(wire == null ? capability : capability.withWire(wire), source, true,
+                preset == null ? null : preset.asOf());
     }
 
     /**
@@ -230,24 +301,41 @@ public final class NaruThinkingSupport {
     /** The resolved decision for the task's current model. Persisted values are resolved leniently. */
     public static NaruThinkingResolution resolution(NaruTask task) {
         SettingRead read = readSetting(task);
+        NaruThinkingTuning tuning = NaruThinkingTuning.from(task);
         NaruThinkingResolution r = NaruThinkingResolver.resolveStored(read.setting(), capability(task),
-                NaruThinkingPolicy.from(task));
-        return withNote(r, read.warning());
+                NaruThinkingPolicy.from(task), tuning);
+        return withNote(r, read.warning(), tuning.warnings());
     }
 
     public static NaruThinkingResolution resolution(NaruTask task, NaruModelConfig model) {
         SettingRead read = readSetting(task);
+        NaruThinkingTuning tuning = NaruThinkingTuning.from(task);
         NaruThinkingResolution r = NaruThinkingResolver.resolveStored(read.setting(), capability(task, model),
-                NaruThinkingPolicy.from(task));
-        return withNote(r, read.warning());
+                NaruThinkingPolicy.from(task), tuning);
+        return withNote(r, read.warning(), tuning.warnings());
     }
 
     private static NaruThinkingResolution withNote(NaruThinkingResolution r, String note) {
-        if (note == null) {
+        return withNote(r, note, java.util.List.of());
+    }
+
+    private static NaruThinkingResolution withNote(NaruThinkingResolution r, String note,
+                                                  java.util.List<String> extraWarnings) {
+        if ((note == null || note.isBlank())
+                && (extraWarnings == null || extraWarnings.isEmpty())) {
             return r;
         }
         java.util.List<String> warnings = new java.util.ArrayList<>(r.warnings());
-        warnings.add(note);
+        if (note != null && !note.isBlank()) {
+            warnings.add(note);
+        }
+        if (extraWarnings != null) {
+            for (String w : extraWarnings) {
+                if (w != null && !w.isBlank() && !warnings.contains(w)) {
+                    warnings.add(w);
+                }
+            }
+        }
         return new NaruThinkingResolution(r.setting(), r.capability(), r.policy(), r.request(),
                 warnings, r.error(), r.notes());
     }
@@ -277,8 +365,10 @@ public final class NaruThinkingSupport {
         }
         NaruThinkingSetting next = setting == null ? NaruThinkingSetting.DEFAULT : setting;
         NaruThinkingSetting old = setting(task);
+        NaruThinkingTuning tuning = NaruThinkingTuning.from(task);
         NaruThinkingResolution resolution = NaruThinkingResolver.resolve(next, capability(task),
-                NaruThinkingPolicy.from(task));
+                NaruThinkingPolicy.from(task), tuning);
+        resolution = withNote(resolution, null, tuning.warnings());
         if (resolution.hasError()) {
             return resolution;
         }
@@ -376,9 +466,11 @@ public final class NaruThinkingSupport {
         }
         NaruModelConfig model = task.model();
         Lookup cached = lookup(task.session(), model, false);
+        NaruThinkingTuning tuning = NaruThinkingTuning.from(task);
         if (cached.cached()) {
             NaruThinkingResolution resolution = withNote(NaruThinkingResolver.resolveStored(
-                    read.setting(), cached.capability(), NaruThinkingPolicy.from(task)), read.warning());
+                    read.setting(), cached.capability(), NaruThinkingPolicy.from(task), tuning),
+                    read.warning(), tuning.warnings());
             publishModelResolution(task, resolution, "model-changed");
             announceWarnings(task, resolution);
             return;
@@ -410,8 +502,9 @@ public final class NaruThinkingSupport {
                     return;
                 }
                 NaruThinkingResolution resolution = withNote(NaruThinkingResolver.resolveStored(
-                        currentRead.setting(), probed.capability(), NaruThinkingPolicy.from(task)),
-                        currentRead.warning());
+                        currentRead.setting(), probed.capability(), NaruThinkingPolicy.from(task),
+                        NaruThinkingTuning.from(task)),
+                        currentRead.warning(), NaruThinkingTuning.from(task).warnings());
                 publishModelResolution(task, resolution, "model-changed-probed");
                 announceWarnings(task, resolution);
             } catch (RuntimeException ignored) {

@@ -422,16 +422,24 @@ public class NaruAccessPolicyImpl implements NaruAccessPolicy {
                 traces.add(new NaruAccessTrace(rule, matched, matched ? "matched" : "filter did not match"));
             }
             if (matched) {
-                decision = rule.effect() == NaruAccessEffect.ALLOW
-                        ? NaruAccessDecision.allow(rule, reason("allow", request, rule))
-                        : NaruAccessDecision.deny(rule, reason("deny", request, rule));
+                if (rule.effect() == NaruAccessEffect.ALLOW) {
+                    decision = NaruAccessDecision.allow(rule, reason("allow", request, rule));
+                } else if (rule.effect() == NaruAccessEffect.ASK) {
+                    decision = NaruAccessDecision.ask(rule, reason("require approval to", request, rule));
+                } else {
+                    decision = NaruAccessDecision.deny(rule, reason("deny", request, rule));
+                }
                 break;
             }
         }
         if (decision == null) {
-            decision = defaultEffect == NaruAccessEffect.ALLOW
-                    ? NaruAccessDecision.allow(null, reason("allow", request, null))
-                    : NaruAccessDecision.deny(null, reason("deny", request, null));
+            if (defaultEffect == NaruAccessEffect.ALLOW) {
+                decision = NaruAccessDecision.allow(null, reason("allow", request, null));
+            } else if (defaultEffect == NaruAccessEffect.ASK) {
+                decision = NaruAccessDecision.ask(null, reason("require approval to", request, null));
+            } else {
+                decision = NaruAccessDecision.deny(null, reason("deny", request, null));
+            }
         }
         if (trace) {
             decision = decision.withTrace(traces);
@@ -444,7 +452,7 @@ public class NaruAccessPolicyImpl implements NaruAccessPolicy {
 
     private static String reason(String verb, NaruAccessRequest request, NaruPermissionRule rule) {
         StringBuilder sb = new StringBuilder();
-        sb.append("permission ").append(verb).append("ed: ");
+        sb.append("permission ").append(verb.endsWith("to") ? verb : verb + "ed").append(": ");
         if (request.actor() != null) {
             sb.append("actor ").append(request.actor()).append(' ');
         }

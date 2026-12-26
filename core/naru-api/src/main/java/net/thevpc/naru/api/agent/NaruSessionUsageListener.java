@@ -70,6 +70,26 @@ public interface NaruSessionUsageListener {
                      NDuration duration);
 
     /**
+     * Same callback with the provider's reasoning-token breakdown. {@code thinkingTokens} is a
+     * subset of {@code completionTokens}, never an addition to it, and is {@code -1} when the
+     * provider did not report a breakdown. Existing listeners keep working through the default
+     * implementation above, which forwards to the older signature when a core path has no
+     * thinking count to report.
+     */
+    default void onModelCall(NaruTask task,
+                             NaruModelKey model,
+                             long promptTokens,
+                             long completionTokens,
+                             long cacheWriteTokens,
+                             long cacheReadTokens,
+                             long thinkingTokens,
+                             Map<String, String> labels,
+                             NDuration duration) {
+        onModelCall(task, model, promptTokens, completionTokens, cacheWriteTokens, cacheReadTokens,
+                labels, duration);
+    }
+
+    /**
      * A provider volunteered its current rate-limit state. Providers that do not send this
      * simply never trigger the callback.
      */

@@ -188,7 +188,11 @@ public abstract class AbstractNaruModelProvider implements NaruModelProvider {
      * than guessed at.
      */
     protected NOptional<NaruThinkingCapability> declaredThinkingCapability(NaruModelContext context) {
-        NOptional<String> value = configValue("thinking", context);
+        NOptional<String> value = configValue("thinkingCapability", context);
+        if (value == null || !value.isPresent() || NBlankable.isBlank(value.orNull())) {
+            // legacy provider-level spelling: <provider>.thinking=...
+            value = configValue("thinking", context);
+        }
         if (value == null || !value.isPresent() || NBlankable.isBlank(value.orNull())) {
             return NOptional.ofNamedEmpty("thinking");
         }

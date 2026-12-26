@@ -83,6 +83,7 @@ public final class WorkspaceEnvPane extends JPanel {
     private final JLabel detail = new JLabel(" ");
     private final JLabel status = new JLabel(" ");
     private JButton applyButton;
+    private JButton newEntryButton;
     private JButton removeButton;
     private JButton refreshButton;
 
@@ -141,13 +142,16 @@ public final class WorkspaceEnvPane extends JPanel {
         visibilityGroup.add(privateChoice);
         visibilityGroup.add(publicChoice);
 
+        JButton newEntry = newEntryButton = GlyphButton.of("＋", "Start a new config key (clear the fields)");
         JButton apply = applyButton = GlyphButton.of("✓", "Save this entry to the chosen file");
         JButton remove = removeButton = GlyphButton.of("×", "Remove this key from the chosen file");
         JButton refresh = refreshButton = GlyphButton.of("⟳", "Reload both config files from disk");
+        newEntry.addActionListener(e -> startNewEntry());
         apply.addActionListener(e -> applyValue());
         remove.addActionListener(e -> removeKey());
         refresh.addActionListener(e -> reload());
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        buttons.add(newEntry);
         buttons.add(apply);
         buttons.add(remove);
         buttons.add(refresh);
@@ -362,6 +366,23 @@ public final class WorkspaceEnvPane extends JPanel {
         detail.setText(k == null || k.description().isEmpty()
                 ? (currentKey().isEmpty() ? " " : "Custom key: read by whatever feature asks for it by name.")
                 : k.description());
+    }
+
+    /**
+     * Clear the editor for a key that is not in the table yet. Without this, a new key could only
+     * be added by overwriting the fields of an existing row, which is easy to mistake for editing
+     * that row; the chosen visibility stays as the reader left it.
+     */
+    private void startNewEntry() {
+        keyPopup.hide();
+        table.clearSelection();
+        setKeyText("");
+        valueBox.setModel(new DefaultComboBoxModel<>());
+        valueBox.getEditor().setItem("");
+        valueBox.setToolTipText("Value, typed the way /settings types it: boolean, number, or text");
+        updateDetail();
+        status.setText("New config key — type a key and value, then save with ✓");
+        keyField.requestFocusInWindow();
     }
 
     private void applyValue() {

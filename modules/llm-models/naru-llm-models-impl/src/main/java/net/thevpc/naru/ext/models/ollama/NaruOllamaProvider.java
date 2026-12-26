@@ -317,7 +317,7 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
      * toggle; strings mean model-owned levels; {@code [false]} means the model
      * cannot think. Absent metadata falls back to the legacy capabilities array.
      */
-    private static NaruThinkingCapability parseThinkingMetadata(NObjectElement root) {
+    static NaruThinkingCapability parseThinkingMetadata(NObjectElement root) {
         NObjectElement thinking = root.getObject("thinking").orNull();
         if (thinking == null) {
             return NaruThinkingCapability.none();
@@ -343,14 +343,25 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
                 }
             }
         }
+        Boolean defaultBool = thinking.getBooleanValue("default").orNull();
+        String defaultString = thinking.getStringValue("default").orNull();
+        boolean canDisableFromLevels = levels.stream()
+                .anyMatch(x -> x.equalsIgnoreCase("none") || x.equalsIgnoreCase("off"));
+        boolean thinksByDefault = defaultBool != null
+                ? defaultBool
+                : (defaultString == null
+                || (!defaultString.equalsIgnoreCase("none") && !defaultString.equalsIgnoreCase("off")));
         if (!levels.isEmpty()) {
+            String candidateDefault = defaultBool != null ? null : defaultString;
+            final String defaultLevel = candidateDefault != null
+                    && levels.stream().anyMatch(x -> x.equalsIgnoreCase(candidateDefault))
+                    ? candidateDefault : null;
             return NaruThinkingCapability.builder()
                     .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
-                    .thinksByDefault(true)
-                    .canDisable(true)
+                    .thinksByDefault(thinksByDefault)
+                    .canDisable(sawFalse || canDisableFromLevels)
                     .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
-                    .ladder(thinking.getStringValue("default").orNull(),
-                            levels.toArray(new String[0]))
+                    .ladder(defaultLevel, levels.toArray(new String[0]))
                     .noneIsOff(levels.stream().anyMatch(x -> x.equalsIgnoreCase("none")))
                     .exposure(NaruThinkingCapability.Exposure.NATIVE)
                     .build();
@@ -361,7 +372,7 @@ public class NaruOllamaProvider extends AbstractOpenAICompatProvider {
             }
             return NaruThinkingCapability.builder()
                     .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
-                    .thinksByDefault(true)
+                    .thinksByDefault(defaultBool == null ? true : defaultBool)
                     .canDisable(sawFalse)
                     .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
                     .exposure(NaruThinkingCapability.Exposure.NATIVE)

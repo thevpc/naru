@@ -6,6 +6,7 @@ import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.util.NBlankable;
 import net.thevpc.nuts.util.NOptional;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,9 +23,10 @@ import java.util.Map;
  * defaults are conservative and documented; they are not a claim about any one
  * provider's internal budget.
  *
- * <p>Key {@code model.thinking.levelBudgets} accepts
- * {@code low:1024,medium:8192,high:16384}; names not in the table fall back to a
- * geometric ladder derived from the level's position.
+ * <p>The canonical configuration key is {@code model.thinking.levelBudgets}
+ * ({@code low:1024,medium:8192,high:16384}). A malformed entry is reported as a
+ * warning and ignored while the rest of the table (and the defaults) still
+ * apply; the key is deliberately not duplicated as {@code rankBudgets}.
  */
 public final class NaruThinkingTuning {
 
@@ -47,55 +49,74 @@ public final class NaruThinkingTuning {
     }
 
     private final Map<String, Integer> levelBudgets;
+    private final List<String> warnings;
 
-    private NaruThinkingTuning(Map<String, Integer> levelBudgets) {
+    private NaruThinkingTuning(Map<String, Integer> levelBudgets, List<String> warnings) {
         this.levelBudgets = Collections.unmodifiableMap(new LinkedHashMap<>(levelBudgets));
+        this.warnings = Collections.unmodifiableList(new ArrayList<>(warnings));
     }
 
     public static NaruThinkingTuning defaults() {
-        return new NaruThinkingTuning(DEFAULTS);
+        return new NaruThinkingTuning(DEFAULTS, List.of());
     }
 
     /** Reads the optional override table from the normal configuration chain. */
     public static NaruThinkingTuning from(NaruTask task) {
         NOptional<NElement> value = task == null ? null : NaruTaskConfig.find(task, LEVEL_BUDGETS_KEY);
-        return value == null || !value.isPresent() ? defaults()
-                : parse(NaruTaskConfig.toText(value.orNull()));
+        return value == null || !value.isPresent() || value.orNull() == null
+                ? defaults() : parse(NaruTaskConfig.toText(value.orNull()));
     }
 
     public static NaruThinkingTuning from(NaruModelContext context) {
         NOptional<NElement> value = context == null ? null : context.config(LEVEL_BUDGETS_KEY);
-        return value == null || !value.isPresent() ? defaults()
-                : parse(NaruTaskConfig.toText(value.orNull()));
+        return value == null || !value.isPresent() || value.orNull() == null
+                ? defaults() : parse(NaruTaskConfig.toText(value.orNull()));
     }
 
     /**
-     * Parses {@code low:1024,medium:8192}. A malformed entry is ignored rather
-     * than becoming zero; the default table stays the safe fallback.
+     * Parses {@code low:1024,medium:8192}. Malformed entries are ignored rather
+     * than becoming zero, and each one is recorded in {@link #warnings()} so
+     * {@code /thinking} can report the fallback instead of hiding it.
      */
     public static NaruThinkingTuning parse(String text) {
         if (NBlankable.isBlank(text)) {
             return defaults();
         }
         Map<String, Integer> m = new LinkedHashMap<>(DEFAULTS);
-        for (String part : text.split(",")) {
-            String p = part.trim();
+        List<String> warnings = new ArrayList<>();
+        for (String raw : text.split(",", -1)) {
+            String p = raw.trim();
+            if (p.isEmpty()) {
+                continue;
+            }
             int colon = p.indexOf(':');
-            if (colon <= 0) {
+            if (colon <= 0 || colon == p.length() - 1) {
+                warnings.add("model.thinking.levelBudgets ignored '" + p + "' (expected level:tokens)");
                 continue;
             }
             String name = p.substring(0, colon).trim().toLowerCase(Locale.ROOT);
             String number = p.substring(colon + 1).trim();
+            if (name.isEmpty()) {
+                warnings.add("model.thinking.levelBudgets ignored '" + p + "' (missing level)");
+                continue;
+            }
             try {
                 int tokens = Integer.parseInt(number);
-                if (!name.isEmpty() && tokens >= 0) {
-                    m.put(name, tokens);
+                if (tokens < 0) {
+                    warnings.add("model.thinking.levelBudgets ignored '" + p + "' (negative tokens)");
+                    continue;
                 }
-            } catch (NumberFormatException ignored) {
-                // keep the default for this entry
+                m.put(name, tokens);
+            } catch (NumberFormatException e) {
+                warnings.add("model.thinking.levelBudgets ignored '" + p + "' (not a number)");
             }
         }
-        return new NaruThinkingTuning(m);
+        return new NaruThinkingTuning(m, warnings);
+    }
+
+    /** Problems found while reading the configured table; empty for the defaults. */
+    public List<String> warnings() {
+        return warnings;
     }
 
     /**
@@ -155,7 +176,7 @@ public final class NaruThinkingTuning {
         return best;
     }
 
-    /** The NARU-wide budget for a portable rank. */
+    /** The NARU-wide budget for a portable rank, using this tuning table. */
     public int budgetForRank(NaruThinkingRank rank) {
         return rank == null ? 0 : budgetForLevel(rank.wireName(), null);
     }

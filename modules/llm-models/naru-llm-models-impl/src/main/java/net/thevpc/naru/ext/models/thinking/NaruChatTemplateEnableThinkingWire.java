@@ -19,6 +19,11 @@ public class NaruChatTemplateEnableThinkingWire implements NaruThinkingWire {
             return;
         }
         NaruThinkingRequest r = resolution.request();
+        if (r.thinkingType() == NaruThinkingRequest.ThinkingType.NONE_SENT
+                && r.depthType() == NaruThinkingRequest.DepthType.NONE_SENT) {
+            // default sends nothing; only an explicit off/on/depth writes a field
+            return;
+        }
         boolean enabled = r.thinkingType() != NaruThinkingRequest.ThinkingType.DISABLED
                 && (r.thinkingType() != NaruThinkingRequest.ThinkingType.NONE_SENT
                 || r.depthType() != NaruThinkingRequest.DepthType.NONE_SENT);

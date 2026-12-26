@@ -4,6 +4,9 @@ import net.thevpc.naru.api.model.NaruModelContext;
 import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelProvider;
+import net.thevpc.naru.api.model.NaruModelRequest;
+import net.thevpc.naru.api.model.NaruResponse;
+import net.thevpc.naru.api.model.NaruStreamHandler;
 import net.thevpc.naru.ext.models.NaruModelProtocolBase;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementDeserializer;
@@ -92,6 +95,31 @@ public class NaruModelProtocolGeminiNative extends NaruModelProtocolBase {
         if (!NBlankable.isBlank(apiKey)) {
             request.header("x-goog-api-key", apiKey);
         }
+    }
+
+    @Override
+    protected String streamChatPath(NaruModelContext context, Map<String, NElement> env) {
+        String prefix = chatPath == null ? "models" : chatPath;
+        while (prefix.endsWith("/")) {
+            prefix = prefix.substring(0, prefix.length() - 1);
+        }
+        return prefix + "/" + model.model() + ":streamGenerateContent";
+    }
+
+    @Override
+    protected void prepareStreamRequest(NHttpRequest request, NElement body, NaruModelContext context) {
+        prepareRequest(request, body, context);
+        request.parameter("alt", "sse");
+    }
+
+    @Override
+    public NaruResponse chatStream(NaruModelRequest request, NaruModelContext context,
+                                   NaruStreamHandler handler) {
+        if (!capabilities.isStreaming()) {
+            return super.chatStream(request, context, handler);
+        }
+        return streamChat(request, context,
+                new NaruGeminiNativeStreamParser(providerName(), handler, model));
     }
 
     // ── Live-model listing facts (wire-level GETs, session-scoped) ─────────────

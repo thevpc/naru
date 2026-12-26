@@ -17,6 +17,7 @@
         <maven.compiler.source>11</maven.compiler.source>
         <maven.compiler.target>11</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <naru.test.userHome>${project.build.directory}/test-user-home</naru.test.userHome>
     </properties>
 
     <dependencies>
@@ -77,6 +78,12 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>2.22.2</version>
+                <configuration>
+                    <!-- Isolate the personal ~/.naru layer from file-store/agent tests. -->
+                    <systemPropertyVariables>
+                        <naru.userHome>${naru.test.userHome}</naru.userHome>
+                    </systemPropertyVariables>
+                </configuration>
             </plugin>
         </plugins>
     </build>

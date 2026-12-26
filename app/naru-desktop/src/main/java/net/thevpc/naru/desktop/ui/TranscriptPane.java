@@ -108,6 +108,8 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
     private boolean engineHasMore;
     private String query = "";
     private java.util.function.Consumer<String> onJumpToPermissions;
+    /** Opens the Permissions tab on a pending approval ticket, set by the window. */
+    private java.util.function.Consumer<String> onJumpToApproval;
     private java.util.function.Consumer<String> onMessageAction;
     private final javax.swing.JPopupMenu denialMenu = new javax.swing.JPopupMenu();
 
@@ -552,7 +554,7 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
     private JPanel buildCard(TranscriptBlock block) {
         if (block.isChatMessage()) {
             ChatMessageCard card = new ChatMessageCard(withModelAction(block.message()), partRenderers, onMessageAction,
-                    block.htmlIsCurrent() ? block.html() : null);
+                    block.htmlCoversText() ? block.html() : null);
             keepFold(card, block);
             card.putClientProperty("transcript.block", block);
             card.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -562,7 +564,7 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
             ChatMessageCard card = new ChatMessageCard(
                     withModelAction(net.thevpc.naru.api.model.NaruMessage.assistant(block.text())),
                     partRenderers, onMessageAction,
-                    block.htmlIsCurrent() ? block.html() : null);
+                    block.htmlCoversText() ? block.html() : null);
             keepFold(card, block);
             card.putClientProperty("transcript.block", block);
             card.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -653,7 +655,9 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
         card.add(bodyHost, BorderLayout.CENTER);
         card.add(showMoreButton(card), BorderLayout.SOUTH);
         applyBody(card, block);
-        if (block.isToolCard() && PermissionsText.isDenial(block.text())) {
+        if (block.isToolCard() && PermissionsText.isApprovalRequest(block.text())) {
+            card.setComponentPopupMenu(approvalPopup(block.text()));
+        } else if (block.isToolCard() && PermissionsText.isDenial(block.text())) {
             card.setComponentPopupMenu(denialPopup(block.text()));
         }
         return card;
@@ -843,7 +847,7 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
 
     private static String shownHtml(TranscriptBlock block, String text, boolean sliced) {
         String fragment;
-        if (!sliced && block.htmlIsCurrent()) {
+        if (!sliced && block.htmlCoversText()) {
             fragment = block.html();
         } else {
             BlockStyle style = BlockStyle.forBlock(block);
@@ -852,6 +856,17 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
             fragment = style.monospace() ? TextHtml.codeBlock(text) : TextHtml.paragraphs(text);
         }
         return "<html><body>" + fragment + "</body></html>";
+    }
+
+    private javax.swing.JPopupMenu approvalPopup(String text) {
+        javax.swing.JPopupMenu popup = new javax.swing.JPopupMenu();
+        String id = PermissionsText.approvalTicketId(text);
+        javax.swing.JMenuItem item = new javax.swing.JMenuItem(id == null
+                ? "Open pending approvals" : "Open approval " + id + " in Permissions");
+        item.setEnabled(onJumpToApproval != null);
+        item.addActionListener(e -> { if (onJumpToApproval != null) onJumpToApproval.accept(id); });
+        popup.add(item);
+        return popup;
     }
 
     private javax.swing.JPopupMenu denialPopup(String text) {
@@ -942,7 +957,11 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
     private void requestRenderedBlocks() {
         for (int i = first; i < last; i++) {
             TranscriptBlock block = matching.get(i);
-            if (block.isClosed()) markdown.request(block);
+            if (block.isClosed()) {
+                markdown.request(block);
+            } else if (BlockStyle.forBlock(block).markdown()) {
+                markdown.requestStreaming(block);
+            }
         }
     }
 
@@ -1019,6 +1038,11 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
         }
         cards.revalidate();
         cards.repaint();
+        if (!block.isClosed() && BlockStyle.forBlock(block).markdown()) {
+            // streaming Markdown is re-rendered from a snapshot off the EDT; the card keeps its
+            // plain fallback until the next snapshot lands, and never rebuilds per token
+            markdown.requestStreaming(block);
+        }
         return true;
     }
 
@@ -1032,6 +1056,10 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
         partRenderers.close();
     }
     public void setJumpToPermissions(java.util.function.Consumer<String> jump) { onJumpToPermissions = jump; }
+
+    public void setJumpToApproval(java.util.function.Consumer<String> handler) {
+        this.onJumpToApproval = handler;
+    }
     public void setMessageActionHandler(java.util.function.Consumer<String> handler) {
         onMessageAction = handler;
         renderWindow(-1);

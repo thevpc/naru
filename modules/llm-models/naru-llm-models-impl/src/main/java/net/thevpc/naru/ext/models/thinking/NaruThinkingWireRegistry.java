@@ -30,6 +30,8 @@ public final class NaruThinkingWireRegistry {
                 return NaruChatTemplateThinkingWire.INSTANCE;
             case "chat-template-enable-thinking":
                 return NaruChatTemplateEnableThinkingWire.INSTANCE;
+            case "chat-template-reasoning-effort":
+                return NaruChatTemplateReasoningEffortWire.INSTANCE;
             case "none":
                 return NaruThinkingWire.NONE;
             default:

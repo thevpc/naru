@@ -28,6 +28,9 @@ public final class PermissionsText {
      */
     public static final String DENIAL_PREFIX = "ERROR: permission denied:";
 
+    /** The prefix {@code NaruAccessGuard.approvalMessage()} writes for an ASK decision. */
+    public static final String APPROVAL_PREFIX = "APPROVAL REQUIRED ";
+
     /** The line {@code denyMessage()} appends with the rule that fired: {@code "  matched rule: x (source=y, effect=DENY)"}. */
     private static final String MATCHED = "matched rule:";
 
@@ -36,6 +39,36 @@ public final class PermissionsText {
 
     public static boolean isDenial(String text) {
         return text != null && text.contains(DENIAL_PREFIX);
+    }
+
+    /** Whether the text is an engine approval request rather than a hard denial. */
+    public static boolean isApprovalRequest(String text) {
+        return text != null && text.contains(APPROVAL_PREFIX);
+    }
+
+    /**
+     * The ticket id from {@code APPROVAL REQUIRED apr-1: actor may ...}, or null when the
+     * text is not an approval request. The id ends at the colon written by the guard.
+     */
+    public static String approvalTicketId(String text) {
+        if (text == null) {
+            return null;
+        }
+        int at = text.indexOf(APPROVAL_PREFIX);
+        if (at < 0) {
+            return null;
+        }
+        String rest = text.substring(at + APPROVAL_PREFIX.length());
+        int end = 0;
+        while (end < rest.length()) {
+            char c = rest.charAt(end);
+            if (Character.isWhitespace(c) || c == ':' || c == '(' || c == '\n' || c == '\r') {
+                break;
+            }
+            end++;
+        }
+        String id = rest.substring(0, end).trim();
+        return id.isEmpty() ? null : id;
     }
 
     /**

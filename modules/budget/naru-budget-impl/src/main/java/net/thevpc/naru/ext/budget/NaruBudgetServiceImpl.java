@@ -5,6 +5,7 @@ import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelKey;
 import net.thevpc.naru.api.model.NaruModelProtocol;
 import net.thevpc.naru.api.model.NaruProviderRateLimitInfo;
+import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.ext.budget.store.DefaultNaruBudgetStoreQuery;
 import net.thevpc.naru.ext.budget.store.InMemoryNaruBudgetStore;
 import net.thevpc.naru.ext.budget.store.NaruBudgetStore;
@@ -31,6 +32,8 @@ class NaruBudgetServiceImpl implements NaruBudgetService {
     private final NaruSession session;
     private final NaruBudgetStore store;
     private final NaruBudgetPriceTable priceTable;
+    private final NaruBudgetAgentExtension agentExtension;
+    private final Map<String, NaruBudgetCap> localCaps = new ConcurrentHashMap<>();
     /**
      * Keyed by sessionId/provider, but this instance only ever sees one session.
      */
@@ -38,6 +41,7 @@ class NaruBudgetServiceImpl implements NaruBudgetService {
 
     NaruBudgetServiceImpl(NaruSession session, NaruBudgetAgentExtension agentExtension) {
         this.session = session;
+        this.agentExtension = agentExtension;
         if (agentExtension != null) {
             this.store = agentExtension.store();
             this.priceTable = agentExtension.priceTable();
@@ -135,5 +139,59 @@ class NaruBudgetServiceImpl implements NaruBudgetService {
                 .filter(x -> x.sessionId().equals(session.uuid()))
                 .map(x -> x)
                 .toList();
+    }
+
+    @Override
+    public Map<String, NaruBudgetCap> caps() {
+        if (agentExtension != null) return agentExtension.caps();
+        return Map.copyOf(localCaps);
+    }
+
+    @Override
+    public void setCap(NaruBudgetCap cap) {
+        if (cap == null) return;
+        if (agentExtension != null) agentExtension.setCap(cap);
+        else localCaps.put(cap.id(), cap);
+    }
+
+    @Override
+    public NaruBudgetCap unsetCap(String id) {
+        if (id == null) return null;
+        if (agentExtension != null) return agentExtension.removeCap(id);
+        return localCaps.remove(id);
+    }
+
+    @Override
+    public List<NaruBudgetCapStatus> capStatuses(NaruTask task) {
+        Map<String, NaruBudgetCap> all = caps();
+        if (all.isEmpty()) return List.of();
+        Map<String, String> callLabels = new LinkedHashMap<>();
+        if (session != null) {
+            callLabels.put("session", session.uuid());
+            if (session.user() != null && session.user().id() != null) {
+                callLabels.put("user", session.user().id());
+            }
+        }
+        if (task != null) {
+            callLabels.put("task-id", String.valueOf(task.id()));
+            if (task.name() != null) callLabels.put("task-name", task.name());
+            if (task.labels() != null) callLabels.putAll(task.labels());
+            if (task.model() != null) {
+                if (task.model().provider() != null) callLabels.put("provider", task.model().provider());
+                if (task.model().model() != null) callLabels.put("model", task.model().model());
+            }
+        }
+        List<NaruBudgetCapStatus> out = new ArrayList<>();
+        for (NaruBudgetCap c : all.values()) {
+            if (!c.appliesTo(callLabels)) continue;
+            DefaultNaruBudgetStoreQuery q = new DefaultNaruBudgetStoreQuery();
+            for (Map.Entry<String, String> e : c.labels().entrySet()) q.whereLabel(e.getKey(), e.getValue());
+            long used = 0;
+            for (NaruTokenTransaction t : store.findTransactions(q)) {
+                used += Math.max(0, t.getPromptTokens()) + Math.max(0, t.getCompletionTokens());
+            }
+            out.add(new NaruBudgetCapStatus(c, used));
+        }
+        return out;
     }
 }

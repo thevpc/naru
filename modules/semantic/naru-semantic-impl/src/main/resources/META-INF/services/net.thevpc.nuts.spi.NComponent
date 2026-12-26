@@ -1,2 +1,3 @@
 net.thevpc.naru.ext.tools.semantic.NaruSemanticToolsetProvider
 net.thevpc.naru.ext.tools.semantic.NaruSemanticToolTagProvider
+net.thevpc.naru.ext.tools.semantic.memory.NaruMemoryDirectiveProvider

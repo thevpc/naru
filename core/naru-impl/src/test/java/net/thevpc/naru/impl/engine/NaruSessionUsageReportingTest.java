@@ -124,6 +124,108 @@ public class NaruSessionUsageReportingTest {
                 "the task that made the call must reach the listener unchanged");
     }
 
+    /**
+     * The reasoning breakdown travels beside the completion total through the new overload;
+     * completion still includes it, and an unreported value arrives as -1. Existing listeners
+     * that only implement the old signature are forwarded the old arguments unchanged.
+     */
+    @Test
+    public void thinkingTokensReachTheNewCallbackAndOldListenersKeepWorking() {
+        NaruSessionImpl session = newSession();
+        Recorder old = new Recorder();
+        List<Long> seenThinking = new ArrayList<>();
+        NaruSessionUsageListener aware = new NaruSessionUsageListener() {
+            @Override
+            public void onModelCall(NaruTask task, NaruModelKey model, long promptTokens, long completionTokens,
+                                    long cacheWriteTokens, long cacheReadTokens, Map<String, String> labels,
+                                    NDuration duration) {
+                seenThinking.add(-2L);
+            }
+
+            @Override
+            public void onModelCall(NaruTask task, NaruModelKey model, long promptTokens, long completionTokens,
+                                    long cacheWriteTokens, long cacheReadTokens, long thinkingTokens,
+                                    Map<String, String> labels, NDuration duration) {
+                seenThinking.add(thinkingTokens);
+            }
+
+            @Override
+            public void onProviderRateLimits(NaruProviderRateLimitInfo info) {
+            }
+        };
+        session.addUsageListener(old);
+        session.addUsageListener(aware);
+
+        session.reportModelCallUsage(null, MODEL, 50, 40, 0, 0, 30, Map.of(), NDuration.ofMillis(5));
+        session.reportModelCallUsage(null, MODEL, 10, 5, -1, -1, Map.of(), NDuration.ofMillis(5));
+
+        Assertions.assertArrayEquals(List.of(30L, -1L).toArray(), seenThinking.toArray(),
+                "reported thinking arrives as-is and the old form passes the unreported sentinel");
+        Assertions.assertEquals(2, old.calls.size(), "an old listener is still called for both");
+        Assertions.assertArrayEquals(new long[]{50, 40, 0, 0, 5}, old.calls.get(0),
+                "the old listener receives the same counts and no extra parameter");
+    }
+
+    /**
+     * End to end through a task: a scripted response with thinking=30 reaches the listener as
+     * 30, and a response that reports no thinking arrives as -1.
+     */
+    @Test
+    public void aScriptedResponseForwardsItsThinkingTokensThroughTheTask() {
+        NaruWorkspace agent = NaruWorkspace.of();
+        agent.projectDirectory(NPath.ofTempFolder("naru-usage-thinking-" + System.nanoTime()));
+        NaruSessionImpl session = (NaruSessionImpl) agent.newSession()
+                .sessionDir(agent.projectDirectory())
+                .interaction(null)
+                .configureDefaults(false)
+                .sessionListener(null)
+                .directiveFilter(null)
+                .toolFilter(null)
+                .tagFilter(null)
+                .build();
+        session.registry().registerModelProvider(
+                new net.thevpc.naru.api.model.NaruScriptedModelProvider("usage-scripted")
+                        .whenResponse("with-thinking", req -> new net.thevpc.naru.api.model.NaruResponse(
+                                net.thevpc.naru.api.model.NaruMessage.assistant("ok"), true)
+                                .setPromptTokens(12).setEvalTokens(40)
+                                .setCacheWriteTokens(-1).setCacheReadTokens(-1).setThinkingTokens(30))
+                        .whenResponse("plain", req -> new net.thevpc.naru.api.model.NaruResponse(
+                                net.thevpc.naru.api.model.NaruMessage.assistant("ok"), true)
+                                .setPromptTokens(8).setEvalTokens(4)
+                                .setCacheWriteTokens(-1).setCacheReadTokens(-1)));
+        List<Long> thinking = new ArrayList<>();
+        session.addUsageListener(new NaruSessionUsageListener() {
+            @Override
+            public void onModelCall(NaruTask task, NaruModelKey model, long promptTokens, long completionTokens,
+                                    long cacheWriteTokens, long cacheReadTokens, Map<String, String> labels,
+                                    NDuration duration) {
+                thinking.add(-2L);
+            }
+
+            @Override
+            public void onModelCall(NaruTask task, NaruModelKey model, long promptTokens, long completionTokens,
+                                    long cacheWriteTokens, long cacheReadTokens, long thinkingTokens,
+                                    Map<String, String> labels, NDuration duration) {
+                thinking.add(thinkingTokens);
+            }
+
+            @Override
+            public void onProviderRateLimits(NaruProviderRateLimitInfo info) {
+            }
+        });
+        NaruTask task = session.newTask(net.thevpc.naru.api.task.NaruTaskSpec.of().statements("noop"));
+        task.model(new net.thevpc.naru.api.model.NaruModelConfig(
+                "usage-scripted", net.thevpc.naru.api.model.NaruScriptedModelProvider.DEFAULT_MODEL));
+
+        task.chat(task.model(), new net.thevpc.naru.api.model.NaruModelRequest(
+                List.of(net.thevpc.naru.api.model.NaruMessage.user("with-thinking")), new java.util.HashMap<>()));
+        task.chat(task.model(), new net.thevpc.naru.api.model.NaruModelRequest(
+                List.of(net.thevpc.naru.api.model.NaruMessage.user("plain")), new java.util.HashMap<>()));
+
+        Assertions.assertEquals(List.of(30L, -1L), thinking,
+                "NaruTaskImpl passes r.getThinkingTokens() through the session seam");
+    }
+
     @Test
     public void everyRegisteredListenerIsNotified() {
         NaruSessionImpl session = newSession();

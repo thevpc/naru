@@ -9,17 +9,34 @@ import net.thevpc.naru.api.model.NaruModelKey;
 import net.thevpc.naru.api.model.NaruModelInfo;
 import net.thevpc.naru.api.model.NaruModelProtocol;
 import net.thevpc.naru.api.model.NaruModelPsResult;
+import net.thevpc.naru.api.model.NaruThinkingCapability;
 import net.thevpc.naru.ext.models.NaruModelCapabilitiesImpl;
 import net.thevpc.naru.ext.models.openai.AbstractOpenAICompatProvider;
 import net.thevpc.naru.ext.models.openai.NaruModelProtocolOpenAICompat;
+import net.thevpc.naru.ext.models.openai.NaruOpenAiRequestSerializer;
+import net.thevpc.naru.ext.models.thinking.NaruChatTemplateEnableThinkingWire;
+import net.thevpc.naru.ext.models.thinking.NaruChatTemplateReasoningEffortWire;
+import net.thevpc.naru.ext.models.thinking.NaruThinkingWire;
+import net.thevpc.naru.ext.models.thinking.NaruThinkingWireRegistry;
 import net.thevpc.naru.ext.tools.llamacpp.LlamaCppPaths;
 import net.thevpc.naru.ext.tools.llamacpp.LlamaCppService;
+import net.thevpc.nuts.elem.NArrayElement;
+import net.thevpc.nuts.elem.NElement;
+import net.thevpc.nuts.elem.NElementReader;
+import net.thevpc.nuts.elem.NObjectElement;
+import net.thevpc.nuts.net.NHttpClient;
+import net.thevpc.nuts.net.NHttpRequest;
+import net.thevpc.nuts.net.NHttpResponse;
+import net.thevpc.nuts.time.NDuration;
 import net.thevpc.nuts.util.NBlankable;
 import net.thevpc.nuts.util.NLiteral;
+import net.thevpc.nuts.util.NOptional;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Chat provider for a local {@code llama-server} process.
@@ -38,6 +55,7 @@ import java.util.List;
 public class NaruLlamaCppProvider extends AbstractOpenAICompatProvider {
 
     private final java.util.Map<String, net.thevpc.naru.ext.tools.llamacpp.LlamaCppModelInfo> localModels = new java.util.HashMap<>();
+    private final Map<String, NaruModelCapabilities> cachedCapabilities = new ConcurrentHashMap<>();
 
     public NaruLlamaCppProvider() {
         super("llamacpp", new String[0]);
@@ -50,17 +68,156 @@ public class NaruLlamaCppProvider extends AbstractOpenAICompatProvider {
 
     @Override
     protected NaruModelCapabilities resolveCapabilities(String modelName, NaruModelContext context) {
+        String cacheKey = cacheKey(modelName, context);
+        NaruModelCapabilities cached = cachedCapabilities.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
         long contextLength = configValue("contextLength", context)
                 .flatMap(x -> NLiteral.of(x).asLong()).orElse(32768L);
+        NaruThinkingCapability detected = probeThinkingCapability(modelName, context).orNull();
         // llama.cpp does automatic prefix caching natively
-        return new NaruModelCapabilitiesImpl(false, true, false, false, contextLength, NaruCachingMode.AUTOMATIC_PREFIX, true, true, true);
+        NaruModelCapabilities capabilities = detected == null
+                ? new NaruModelCapabilitiesImpl(false, true, false, false, contextLength,
+                        NaruCachingMode.AUTOMATIC_PREFIX, true, true, true)
+                : new NaruModelCapabilitiesImpl(false, true, detected.isThinking(), false, contextLength,
+                        NaruCachingMode.AUTOMATIC_PREFIX, true, true, true, detected);
+        cachedCapabilities.put(cacheKey, capabilities);
+        return capabilities;
+    }
+
+    @Override
+    public NOptional<NaruModelCapabilities> cachedCapabilities(String model, NaruModelContext context) {
+        NaruModelCapabilities c = model == null ? null : cachedCapabilities.get(cacheKey(model, context));
+        return c == null ? NOptional.ofNamedEmpty("cached capabilities for " + model)
+                : NOptional.of(c);
+    }
+
+    private String cacheKey(String model, NaruModelContext context) {
+        return resolvedBaseUrl(context, defaultProtocol()) + "\n" + model;
+    }
+
+    /**
+     * Ask llama.cpp's {@code /props} for the loaded model's chat template and its
+     * reported {@code chat_template_caps}. Recent builds report
+     * {@code reasoning_effort_levels} and {@code supports_reasoning_effort}, which
+     * document the exact effort names the template renders distinctly; the probe
+     * also includes the template text, where {@code enable_thinking} indicates the
+     * documented boolean kwarg. Both are best-effort: an older server, a sleeping
+     * model or an unreachable endpoint leaves the preset in charge.
+     */
+    private NOptional<NaruThinkingCapability> probeThinkingCapability(String model, NaruModelContext context) {
+        try {
+            NHttpClient http = NHttpClient.of()
+                    .connectTimeout(NDuration.ofSeconds(2))
+                    .baseUri(resolvedBaseUrl(context, defaultProtocol()));
+            NHttpRequest request = http.GET("props")
+                    .timeout(NDuration.ofSeconds(2))
+                    .parameter("model", model)
+                    .parameter("autoload", "false");
+            NHttpResponse response = request.run();
+            if (response.statusCode() == null || !response.statusCode().isOk()) {
+                return NOptional.ofNamedEmpty("props");
+            }
+            NElement root = NElementReader.ofJson().read(response.contentAsString());
+            NaruThinkingCapability capability = parsePropsThinking(root);
+            return capability == null ? NOptional.ofNamedEmpty("props") : NOptional.of(capability);
+        } catch (Exception e) {
+            return NOptional.ofNamedEmpty("props");
+        }
+    }
+
+    /**
+     * Capability declared by llama.cpp {@code /props}, or null when this build
+     * does not report anything richer than the generic preset. Package-visible
+     * for tests.
+     */
+    static NaruThinkingCapability parsePropsThinking(NElement root) {
+        if (root == null || !root.isAnyObject()) {
+            return null;
+        }
+        NObjectElement props = root.asObject().get();
+        NObjectElement caps = props.getObject("chat_template_caps").orNull();
+        List<String> levels = new ArrayList<>();
+        if (caps != null) {
+            NArrayElement arr = caps.getArray("reasoning_effort_levels").orNull();
+            if (arr != null) {
+                for (NElement el : arr.children()) {
+                    String level = el.asStringValue().orNull();
+                    if (!NBlankable.isBlank(level)) {
+                        String trimmed = level.trim();
+                        if (!levels.contains(trimmed)) {
+                            levels.add(trimmed);
+                        }
+                    }
+                }
+            }
+        }
+        if (!levels.isEmpty()) {
+            return NaruThinkingCapability.builder()
+                    .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
+                    .thinksByDefault(false)
+                    .canDisable(true)
+                    .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
+                    .ladder(null, levels.toArray(new String[0]))
+                    .exposure(NaruThinkingCapability.Exposure.NATIVE)
+                    .wire("chat-template-reasoning-effort")
+                    .build();
+        }
+        String template = props.getStringValue("chat_template").orNull();
+        if (template != null && template.contains("enable_thinking")) {
+            return NaruThinkingCapability.builder()
+                    .reasoning(NaruThinkingCapability.Reasoning.OPTIONAL)
+                    .thinksByDefault(false)
+                    .canDisable(true)
+                    .thinking(NaruThinkingCapability.ThinkingKind.TOGGLE)
+                    .exposure(NaruThinkingCapability.Exposure.NATIVE)
+                    .wire("chat-template-enable-thinking")
+                    .build();
+        }
+        return null;
+    }
+
+    @Override
+    protected NaruThinkingWire thinkingWire(NaruModelConfig model, NaruModelContext context) {
+        NaruThinkingCapability declared = declaredThinkingCapability(context).orNull();
+        if (declared != null) {
+            if (declared.wire() != null) {
+                return NaruThinkingWireRegistry.of(declared.wire());
+            }
+            if (declared.depthKind() == NaruThinkingCapability.DepthKind.LADDER) {
+                return NaruChatTemplateReasoningEffortWire.INSTANCE;
+            }
+            if (declared.isThinking()) {
+                return NaruChatTemplateEnableThinkingWire.INSTANCE;
+            }
+        }
+        NaruModelCapabilities cached = model == null ? null
+                : cachedCapabilities.get(cacheKey(model.model(), context));
+        NaruThinkingCapability detected = cached == null ? null : cached.thinkingCapability();
+        if (detected != null && detected.isThinking() && detected.wire() != null) {
+            return NaruThinkingWireRegistry.of(detected.wire());
+        }
+        return super.thinkingWire(model, context);
     }
 
     @Override
     protected NaruModelProtocol createDefaultProtocol(NaruModelConfig model, NaruModelCapabilities capabilities, NaruModelContext context) {
-        return new NaruModelProtocolOpenAICompat(this, model, name(),
+        return new LlamaCppProtocol(this, model, name(),
                 resolvedChatPathFor(context), capabilities, resolvedBaseUrl(context, defaultProtocol()),
-                isLocal(context), defaultReadTimeout(context));
+                isLocal(context), defaultReadTimeout(context),
+                new NaruOpenAiRequestSerializer(thinkingWire(model, context), false));
+    }
+
+    /** OpenAI-compatible wire with llama.cpp's selected thinking serializer. */
+    static class LlamaCppProtocol extends NaruModelProtocolOpenAICompat {
+        LlamaCppProtocol(NaruLlamaCppProvider provider, NaruModelConfig model, String configPrefix,
+                         String chatPath, NaruModelCapabilities capabilities, String defaultBaseUrl,
+                         boolean local, NDuration defaultReadTimeout,
+                         NaruOpenAiRequestSerializer serializer) {
+            super(provider, model, configPrefix, chatPath, capabilities, defaultBaseUrl,
+                    local, defaultReadTimeout, serializer);
+        }
     }
 
     /**

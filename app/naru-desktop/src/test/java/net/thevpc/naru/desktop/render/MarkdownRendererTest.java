@@ -42,9 +42,10 @@ class MarkdownRendererTest {
     void anAgentAnswerIsTheModeThatRendersAsMarkdown() {
         assertTrue(BlockStyle.of(NaruLogMode.AGENT_RESPONSE).markdown(),
                 "§6 promises markdown for agent answers, and this flag is what the renderer reads");
-        // the raw model turn is deliberately left verbatim: it is the verbose-only view of the same
-        // text, and rendering it twice would be a second place for the parser to disagree with itself
-        assertFalse(BlockStyle.of(NaruLogMode.MODEL_RESPONSE).markdown());
+        // Both kinds of conversation answer are Markdown: the streamed model answer and the
+        // directive/agent reply.
+        assertTrue(BlockStyle.of(NaruLogMode.MODEL_RESPONSE).markdown(),
+                "a model answer in the conversation renders as Markdown");
         assertFalse(BlockStyle.of(NaruLogMode.SCRIPT).markdown(), "command output is fixed-width text");
         assertFalse(BlockStyle.TOOL.markdown(), "a tool card shows a result, not a document");
     }
@@ -78,23 +79,36 @@ class MarkdownRendererTest {
     }
 
     @Test
-    void aStreamingBlockIsNeverRenderedAndItsTextIsNotCachedEarly() throws Exception {
+    void aStreamingBlockRendersAsMarkdownSnapshotsWhileItGrows() throws Exception {
         renderer = new MarkdownRenderer(blocks -> {
         });
-        TranscriptBlock b = block(NaruLogMode.AGENT_RESPONSE, "half an answer, still arriv");
-        renderer.request(b);
-        // the queue is polled by a live worker, so "still null" is only meaningful after a wait: the
-        // Phase 0 measurement that made the streaming tail plain text is a per-row HTML cost, and a
-        // renderer that grabbed open blocks would put that cost back on every keystroke
-        Thread.sleep(400);
-        assertNull(b.html(), "an open block must not have cached html");
-        assertEquals(0, renderer.pending(), "and it must not even sit in the queue");
+        TranscriptBlock b = block(NaruLogMode.MODEL_RESPONSE, "## Plan\n\nhalf an answer, still arriv");
+        assertFalse(b.isClosed());
+        renderer.requestStreaming(b);
+        String partial = await(b::html);
+        assertNotNull(partial, "an open Markdown block renders without waiting for the turn to end");
+        assertTrue(partial.contains("Plan") && !partial.contains("## Plan"), partial);
+        assertTrue(b.htmlCoversText(), "the cached html matches the text it was rendered from");
 
-        b.append("ing…");
+        b.append("ing with **bold**");
+        renderer.requestStreaming(b);
+        long until = System.currentTimeMillis() + 10_000;
+        String full = null;
+        while (System.currentTimeMillis() < until) {
+            full = b.html();
+            if (full != null && full.contains("<b>bold</b>") && b.htmlCoversText()) {
+                break;
+            }
+            Thread.sleep(25);
+        }
+        assertNotNull(full);
+        assertTrue(full.contains("arriving with <b>bold</b>"), full);
+        assertFalse(b.htmlIsCurrent(), "an open block is never the final closed rendering");
+
         b.close();
         renderer.request(b);
-        assertNotNull(await(b::html), "once closed, the same block is rendered");
-        assertTrue(b.html().contains("arriving"), b.html());
+        assertNotNull(await(b::html));
+        assertTrue(b.htmlIsCurrent(), "closing settles the cached html as current");
     }
 
     @Test

@@ -1,5 +1,6 @@
 package net.thevpc.naru.desktop.model;
 
+import net.thevpc.naru.api.access.NaruApprovalBroker;
 import net.thevpc.naru.api.access.NaruPermissionStore;
 import net.thevpc.naru.api.agent.NaruReplayItem;
 import net.thevpc.naru.api.agent.NaruTranscriptReplay;
@@ -93,6 +94,8 @@ public final class NaruSessionModel implements InteractionHost.Listener {
     private final TurnActivity turnActivity = new TurnActivity();
     /** The permissions editor's view-model, bound to the session policy once the session exists. */
     private final PermissionsModel permissions = new PermissionsModel();
+    /** The approvals queue view-model, bound to the optional approvals extension once booted. */
+    private final ApprovalsModel approvals = new ApprovalsModel();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final List<String> inputHistory = new ArrayList<>();
     private int historyCursor = -1;
@@ -504,6 +507,11 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             } catch (RuntimeException e) {
                 permissions.attach(null);
             }
+            try {
+                approvals.attach(NaruApprovalBroker.of(session));
+            } catch (RuntimeException e) {
+                approvals.attach(null);
+            }
             taskPoll = new Timer(TASK_POLL_MILLIS, e -> {
                 long t0 = System.nanoTime();
                 refreshTasks();
@@ -692,6 +700,7 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         // the policy is still reachable from a stopped session; leaving the bridge attached would
         // keep this model alive and paint onto a window that is closing
         permissions.detach();
+        approvals.detach();
         closed = true;
         pending = null;
         parkedOnInputId = -1;
@@ -1611,6 +1620,9 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         if (permissions.countsDirty()) {
             permissions.refresh();
         }
+        if (approvals.refresh()) {
+            fireChanged();
+        }
         if (session == null) {
             parkedOnInputId = -1;
             return;
@@ -1766,6 +1778,15 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      */
     public PermissionsModel permissions() {
         return permissions;
+    }
+
+    /**
+     * The approvals queue view-model — a projection of the session's optional
+     * {@link NaruApprovalBroker} extension, bound when the session boots and detached when
+     * the window closes.
+     */
+    public ApprovalsModel approvals() {
+        return approvals;
     }
 
     /** The session directory, for widgets that read or write project files. */
@@ -2050,6 +2071,11 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      */
     public NaruSession session() {
         return closed ? null : session;
+    }
+
+    /** Read-only run trace snapshot backed by the engine task tree. */
+    public net.thevpc.naru.api.task.NaruRunTrace runTrace() {
+        return net.thevpc.naru.api.task.NaruRunTrace.snapshot(session());
     }
 
     /**

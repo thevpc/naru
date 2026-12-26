@@ -92,6 +92,17 @@ public interface NaruRegistry {
 
     List<NaruModelKey> modelsKeys(NaruSession session);
 
+    /**
+     * Why providers failed to enumerate models, or reported none, during model
+     * discovery. {@link #modelsKeys(NaruSession)} is the single discovery pass;
+     * this reports its per-provider diagnostics after that pass (and runs one on
+     * first use if needed). Used by {@code /model list} and
+     * {@code /model registered} to make omissions actionable.
+     */
+    default List<NaruModelDiscoveryIssue> modelDiscoveryIssues(NaruSession session) {
+        return List.of();
+    }
+
     NOptional<NaruModelKey> findModel(String keyOrName, NaruSession session);
 
     NOptional<NaruModelProvider> provider(String provider);

@@ -6,6 +6,7 @@ import net.thevpc.naru.api.agent.NaruVisibility;
 import net.thevpc.naru.api.agent.NaruResourceInfo;
 import net.thevpc.naru.api.agent.NaruSessionStoreManager;
 import net.thevpc.naru.api.store.NaruSessionData;
+import net.thevpc.naru.api.store.NaruSessionStore;
 import net.thevpc.naru.api.store.NaruSessionScope;
 import net.thevpc.nuts.elem.NElementReader;
 import net.thevpc.nuts.io.NPath;
@@ -33,6 +34,11 @@ public class NaruSessionStoreManagerImpl implements NaruSessionStoreManager {
 
     public NaruSessionStoreManagerImpl(NaruSessionImpl adapter) {
         this.adapter = adapter;
+    }
+
+    @Override
+    public NaruSessionStore sessionStore() {
+        return adapter.rawSessionStore();
     }
 
     @Override

@@ -1,188 +1,134 @@
 package net.thevpc.naru.examples;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
-import net.thevpc.naru.api.agent.NaruInput;
-import net.thevpc.naru.api.agent.NaruInteraction;
-import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruRole;
-import net.thevpc.naru.api.agent.NaruSessionHandle;
-import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.model.NaruMessage;
 import net.thevpc.naru.api.model.NaruModelProvider;
 import net.thevpc.naru.api.model.NaruScriptedModelProvider;
-import net.thevpc.naru.api.task.NaruTaskSpec;
+import net.thevpc.naru.api.server.NaruHttpTurnServer;
 import net.thevpc.naru.examples.support.Examples;
+import net.thevpc.nuts.elem.NElement;
+import net.thevpc.nuts.elem.NElementReader;
 import net.thevpc.nuts.ext.NExtensions;
 import net.thevpc.nuts.io.NPath;
-import net.thevpc.nuts.text.NMsg;
-import net.thevpc.nuts.text.NText;
 
-import java.io.IOException;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Example 4 — NARU embedded in a server: one turn per request, asleep in between.
  *
- * <p>A chat backend should not keep an agent thread per user. With a
- * {@link NaruSessionHandle} it does not have to:
- * <ol>
- *   <li>a request arrives for conversation {@code id};</li>
- *   <li>{@code buildHandle()} is cheap — nothing is loaded yet;</li>
- *   <li>{@code submit(input)} wakes the session: it is created, or reloaded from the
- *       {@code NaruSessionStore} with its history, tasks and variables;</li>
- *   <li>the task answers, then parks waiting for the next line. The turn's future completes
- *       with {@code AWAITING_INPUT}: answered, and the session stays loaded for a while
- *       ({@code hibernateAfter}), so a user who replies soon is served from memory;</li>
- *   <li>if no message comes within that time, or the pool ({@code maxLiveSessions}) needs the
- *       room, the handle <b>hibernates</b> it: saved to the store and dropped from memory;</li>
- *   <li>the next request, possibly minutes later or on another server instance sharing the
- *       store, wakes it again.</li>
- * </ol>
- *
- * <p>Each request passes its own interaction, and a turn's output goes to the interaction of the
- * request that submitted it, warm session or not. What a turn wrote is durable when it is
- * answered (the file store syncs its log at the end of each turn), so keeping a session warm
- * costs memory, not safety. {@code -DkeepWarmSeconds=0} hibernates after every turn instead.
- *
- * <p>The store here is the file store under the workspace folder; a backend would pass its
- * own ({@code .store(...)}, e.g. the JDBC module) so any instance can serve any conversation.
+ * <p>{@link NaruHttpTurnServer} is the small JDK-HttpServer adapter around
+ * {@code NaruSessionHandle}: durable sessions live in the workspace store, each turn
+ * wakes the right session, and an optional SSE response streams chunks as they arrive.
+ * The adapter requires a bearer token (explicit, system property {@code naru.server.token},
+ * environment {@code NARU_SERVER_TOKEN}, or workspace {@code server.token}).
  *
  * <p>Run: {@code mvn -q exec:java -Dexample=net.thevpc.naru.examples.Ex04TurnServer}. It
- * starts the server, sends itself four requests from two users, and exits; add
- * {@code -Dserve=true} to keep serving and try
- * {@code curl -d 'Hi, my name is Ada' localhost:8765/chat/alice}.
+ * starts the server, creates two conversations, sends turns, reads both a plain JSON result
+ * and an SSE stream, and exits; add {@code -Dserve=true} and set {@code naru.server.token}
+ * (or {@code NARU_SERVER_TOKEN}) to keep serving and try:
+ * <pre>
+ *   curl -H "Authorization: Bearer $NARU_SERVER_TOKEN" -H "Content-Type: application/json" \
+ *        -d '{"text":"Hi, my name is Ada"}' localhost:8765/sessions/alice/turns
+ * </pre>
+ * The file store lives under the workspace folder, so a new server process pointed at the
+ * same folder resumes the same conversations.
  */
 public class Ex04TurnServer {
-
-    /**
-     * How long a conversation stays loaded after a turn. {@code Duration.ZERO} hibernates it at
-     * once: the least memory, and each turn reloads it (tens of milliseconds). A keep-alive
-     * answers a returning user from memory (about a millisecond) and is just as durable.
-     */
-    private static final Duration KEEP_WARM = Duration.ofSeconds(Long.getLong("keepWarmSeconds", 30));
-
-    private final NaruWorkspace ws;
-
-    Ex04TurnServer(NaruWorkspace ws) {
-        this.ws = ws;
-    }
-
-    /** One HTTP request = one turn. Nothing about the conversation lives in this object. */
-    String turn(String conversationId, String text) throws Exception {
-        TurnCapture capture = new TurnCapture();
-        NaruSessionHandle handle = ws.newSession()
-                .id(conversationId)               // stable id: the store resolves it
-                .interactive()                    // a conversation: park on input after each turn
-                .task(NaruTaskSpec.of().name("chat").model(Examples.modelKey()))
-                .interaction(capture)             // where this turn's output goes
-                .hibernateAfter(KEEP_WARM)        // stay loaded this long for the next message
-                .maxLiveSessions(1000)            // the pool: beyond this, the least recently used sleeps
-                // .store(myJdbcStore)            // share conversations between instances
-                // .listener(event -> sse.send(event)) // stream chunks/tool calls to a browser
-                .buildHandle();
-        NaruTurnResult result = handle.submit(NaruInput.of(text)).result().get(5, TimeUnit.MINUTES);
-        if (result.failure() != null) {
-            throw new IllegalStateException(result.failure());
-        }
-        return capture.answer() + "   [" + result.status() + "]";
-    }
-
-    /** Collects what the model said during one turn. A real host would stream it instead. */
-    static class TurnCapture implements NaruInteraction {
-        private final StringBuilder answer = new StringBuilder();
-
-        @Override
-        public synchronized void write(NaruLogMode mode, NMsg message) {
-            // AGENT_RESPONSE also carries engine notices ("Loading agent from ..."), so a chat
-            // answer is MODEL_RESPONSE only
-            if (mode == NaruLogMode.MODEL_RESPONSE) {
-                answer.append(NText.of(message).filteredText());
-            }
-        }
-
-        @Override
-        public synchronized void writeStream(NaruLogMode mode, NMsg fragment, boolean end) {
-            if (mode == NaruLogMode.MODEL_RESPONSE) {
-                answer.append(NText.of(fragment).filteredText());
-            }
-        }
-
-        @Override
-        public void close() {
-        }
-
-        synchronized String answer() {
-            return answer.toString().strip();
-        }
-    }
 
     public static void main(String[] args) throws Exception {
         NaruWorkspace ws = Examples.workspace("turn-server");
         // a nuts component instance, so it also reaches the sessions the handle rebuilds from
         // the store on each turn
         NExtensions.of().registerInstance(NaruModelProvider.class, offlineModel());
-        Ex04TurnServer backend = new Ex04TurnServer(ws);
+
+        String configured = System.getProperty("naru.server.token",
+                System.getenv("NARU_SERVER_TOKEN"));
+        String token = configured == null || configured.isBlank()
+                ? UUID.randomUUID().toString() : configured;
 
         int port = Integer.getInteger("port", 8765);
-        HttpServer http = HttpServer.create(new InetSocketAddress("localhost", port), 0);
-        http.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
-        http.createContext("/chat/", exchange -> {
-            String id = exchange.getRequestURI().getPath().substring("/chat/".length());
-            String text = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            try {
-                reply(exchange, 200, backend.turn(id, text));
-            } catch (Exception e) {
-                reply(exchange, 500, String.valueOf(e));
+        try (NaruHttpTurnServer server = new NaruHttpTurnServer(ws, token, Examples.model()).start(port)) {
+            System.out.println("listening on http://localhost:" + server.port()
+                    + "  (Authorization: Bearer <token>)");
+            HttpClient client = HttpClient.newHttpClient();
+
+            requireStatus(send(client, "GET", server.uri() + "/health", token, null), 200);
+            requireStatus(send(client, "GET", server.uri() + "/health", "wrong-token", null), 401);
+
+            for (String[] call : List.of(
+                    new String[]{"alice", "/sessions"},
+                    new String[]{"bob", "/sessions"})) {
+                HttpRequest req = HttpRequest.newBuilder(URI.create(server.uri() + call[1]))
+                        .header("Authorization", "Bearer " + token)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"" + call[0] + "\"}"))
+                        .build();
+                requireStatus(client.send(req, HttpResponse.BodyHandlers.ofString()), 200);
             }
-        });
-        http.start();
-        System.out.println("listening on http://localhost:" + port + "/chat/{conversation}");
 
-        // Two users, interleaved. Every request finds its conversation asleep in the store.
-        HttpClient client = HttpClient.newHttpClient();
-        for (String[] call : List.of(
-                new String[]{"alice", "Hi, my name is Ada."},
-                new String[]{"bob", "Hi, my name is Linus."},
-                new String[]{"alice", "What is my name?"},
-                new String[]{"bob", "What is my name?"})) {
-            HttpResponse<String> r = client.send(HttpRequest.newBuilder(
-                            URI.create("http://localhost:" + port + "/chat/" + call[0]))
-                    .POST(HttpRequest.BodyPublishers.ofString(call[1])).build(),
-                    HttpResponse.BodyHandlers.ofString());
-            System.out.println(call[0] + " > " + call[1]);
-            System.out.println(call[0] + " < " + r.body());
+            // Two users, interleaved. Every request finds its conversation asleep in the store.
+            for (String[] call : List.of(
+                    new String[]{"alice", "Hi, my name is Ada."},
+                    new String[]{"bob", "Hi, my name is Linus."},
+                    new String[]{"alice", "What is my name?"},
+                    new String[]{"bob", "What is my name?"})) {
+                String body = send(client, "POST", server.uri() + "/sessions/" + call[0] + "/turns",
+                        token, call[1]).body();
+                String answer = answerOf(body);
+                System.out.println(call[0] + " > " + call[1]);
+                System.out.println(call[0] + " < " + answer);
+            }
+
+            // The same turn with Accept: text/event-stream yields chunk events plus a result event.
+            HttpResponse<String> streamed = send(client, "POST",
+                    server.uri() + "/sessions/alice/turns?stream=true", token, "What is my name?");
+            requireStatus(streamed, 200);
+            System.out.println("alice (sse) < " + streamed.body().replace("\n", " | "));
+
+            HttpResponse<String> listed = send(client, "GET", server.uri() + "/sessions", token, null);
+            System.out.println("sessions: " + listed.body());
+
+            NPath sessions = ws.projectDirectory().resolve(".naru/local/sessions");
+            System.out.println("conversations at rest in the store: "
+                    + sessions.list().stream().map(NPath::name).toList());
+
+            if (Boolean.getBoolean("serve")) {
+                System.out.println("server kept open (Ctrl-C to stop)");
+                Thread.sleep(Long.MAX_VALUE);
+            }
         }
+        System.exit(0);
+    }
 
-        NPath sessions = ws.projectDirectory().resolve(".naru/local/sessions");
-        System.out.println("\nconversations at rest in the store: "
-                + sessions.list().stream().map(NPath::name).toList());
+    private static HttpResponse<String> send(HttpClient client, String method, String url,
+                                             String token, String body) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json");
+        b.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
 
-        if (!Boolean.getBoolean("serve")) {
-            http.stop(0);
-            System.exit(0);
+    private static void requireStatus(HttpResponse<String> response, int expected) {
+        if (response.statusCode() != expected) {
+            throw new IllegalStateException("expected HTTP " + expected + " but got "
+                    + response.statusCode() + ": " + response.body());
         }
     }
 
-    private static void reply(HttpExchange exchange, int status, String body) throws IOException {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        exchange.sendResponseHeaders(status, bytes.length);
-        try (OutputStream out = exchange.getResponseBody()) {
-            out.write(bytes);
-        }
+    private static String answerOf(String json) {
+        NElement e = NElementReader.ofJson().read(json);
+        return e.asObject().get().getStringValue("answer").orNull();
     }
 
     /** Offline stand-ins. The second answer only works if the first turn survived hibernation. */

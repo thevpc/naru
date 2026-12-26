@@ -21,6 +21,7 @@ import net.thevpc.nuts.text.NMsg;
 import net.thevpc.nuts.util.*;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -42,6 +43,8 @@ public class NaruRegistryImpl implements NaruRegistry {
     private final Map<String, NaruToolTag> availableToolTags = new LinkedHashMap<>();
     private final Map<String, String> directiveAliases = new LinkedHashMap<>();
     private final Map<String, NaruModelProvider> modelProviders = new HashMap<>();
+    private final ConcurrentHashMap<String, Map<String, NaruModelDiscoveryIssue>> modelDiscoveryIssues =
+            new ConcurrentHashMap<>();
     private final List<NaruSessionExtension> sessionExtensions = new ArrayList<>();
     private final List<NaruContextCompactor> compactors = new ArrayList<>();
     private final Map<String, NaruConfigKeyProvider> configKeyProviders = new LinkedHashMap<>();
@@ -390,20 +393,47 @@ public class NaruRegistryImpl implements NaruRegistry {
         // custom endpoint whose id collides with a cloud provider). Duplicates would make
         // positional indexes ambiguous, so only the first occurrence is kept.
         Set<NaruModelKey> set = new LinkedHashSet<>();
+        Map<String, NaruModelDiscoveryIssue> issues = new LinkedHashMap<>();
         for (NaruModelProvider p : modelProviders.values()) {
-            if (!p.isAvailable(NaruModelContext.of(session))) {
+            String providerName = p.name();
+            NaruModelContext context = NaruModelContext.of(session);
+            boolean available;
+            try {
+                available = p.isAvailable(context);
+            } catch (RuntimeException e) {
+                // a single broken provider must not break listing for all the others, but
+                // the failure is still worth reporting to the user
+                issues.put(providerName, new NaruModelDiscoveryIssue(providerName,
+                        NaruModelDiscoveryIssue.Kind.FAILED,
+                        "availability probe failed: " + describeError(e)));
+                continue;
+            }
+            if (!available) {
+                String why = statusMessage(p, context);
+                issues.put(providerName, new NaruModelDiscoveryIssue(providerName,
+                        NaruModelDiscoveryIssue.Kind.UNAVAILABLE,
+                        why == null ? "provider unavailable (endpoint unreachable or not ready)" : why));
                 continue;
             }
             if (!p.isEnabled()) {
                 // enabled=false hides an instance from every listing and from index
                 // resolution: a registration switched off selects nothing at all
+                issues.put(providerName, new NaruModelDiscoveryIssue(providerName,
+                        NaruModelDiscoveryIssue.Kind.DISABLED,
+                        "disabled (enabled=false)"));
                 continue;
             }
             List<String> ids;
             try {
-                ids = p.findModelIds(NaruModelContext.of(session));
+                ids = p.findModelIds(context);
             } catch (RuntimeException e) {
                 // a single unreachable provider must not break listing for all the others
+                issues.put(providerName, new NaruModelDiscoveryIssue(providerName,
+                        NaruModelDiscoveryIssue.Kind.FAILED,
+                        "model discovery failed: " + describeError(e)));
+                ids = Collections.emptyList();
+            }
+            if (ids == null) {
                 ids = Collections.emptyList();
             }
             Set<String> declared = declaredModels(p);
@@ -411,7 +441,19 @@ public class NaruRegistryImpl implements NaruRegistry {
                 // design §7: --model=/--models= pins the instance to a declared subset;
                 // whatever the type enumerates outside of it is not selectable under
                 // this instance id
-                ids = ids.stream().filter(declared::contains).collect(Collectors.toList());
+                List<String> filtered = ids.stream().filter(declared::contains).collect(Collectors.toList());
+                if (filtered.isEmpty() && !ids.isEmpty()) {
+                    issues.put(providerName, new NaruModelDiscoveryIssue(providerName,
+                            NaruModelDiscoveryIssue.Kind.FILTERED,
+                            "declared model/models " + declared + " not reported by provider (found " + ids + ")"));
+                }
+                ids = filtered;
+            }
+            if (ids.isEmpty() && !issues.containsKey(providerName)) {
+                String why = statusMessage(p, context);
+                issues.put(providerName, new NaruModelDiscoveryIssue(providerName,
+                        NaruModelDiscoveryIssue.Kind.EMPTY,
+                        why == null ? "no models reported by provider" : why));
             }
             for (String m : ids) {
                 if (!NBlankable.isBlank(m)) {
@@ -425,10 +467,59 @@ public class NaruRegistryImpl implements NaruRegistry {
                 }
             }
         }
+        String sessionKey = discoverySessionKey(session);
+        if (issues.isEmpty()) {
+            modelDiscoveryIssues.remove(sessionKey);
+        } else {
+            modelDiscoveryIssues.put(sessionKey, Collections.unmodifiableMap(issues));
+        }
         List<NaruModelKey> a = new ArrayList<>(set);
         // (provider,model) is now unique => this is a total order => a stable index
         a.sort(Comparator.comparing(NaruModelKey::provider).thenComparing(NaruModelKey::model));
         return a;
+    }
+
+    @Override
+    public List<NaruModelDiscoveryIssue> modelDiscoveryIssues(NaruSession session) {
+        String key = discoverySessionKey(session);
+        Map<String, NaruModelDiscoveryIssue> issues = modelDiscoveryIssues.get(key);
+        if (issues == null && !modelProviders.isEmpty()) {
+            // no pass has run in this session yet: run the same single discovery path
+            modelsKeys(session);
+            issues = modelDiscoveryIssues.get(key);
+        }
+        if (issues == null || issues.isEmpty()) {
+            return List.of();
+        }
+        List<NaruModelDiscoveryIssue> out = new ArrayList<>(issues.values());
+        out.sort(Comparator.comparing(NaruModelDiscoveryIssue::provider));
+        return out;
+    }
+
+    private static String discoverySessionKey(NaruSession session) {
+        if (session == null) {
+            return "";
+        }
+        try {
+            return String.valueOf(session.uuid());
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private static String statusMessage(NaruModelProvider p, NaruModelContext context) {
+        try {
+            String s = p.statusMessage(context);
+            return s == null || s.isBlank() ? null : s.trim();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String describeError(Throwable e) {
+        String m = e.getMessage();
+        String type = e.getClass().getSimpleName();
+        return m == null || m.isBlank() ? type : type + ": " + m;
     }
 
     /**
@@ -496,11 +587,23 @@ public class NaruRegistryImpl implements NaruRegistry {
         NaruResource resource = NaruResource.tool(tool.name(), tool.tags());
         NaruAccessDecision access = NaruAccessGuard.check(task, resource, NaruAction.CALL);
         if (!access.allowed()) {
-            String deny = NaruAccessGuard.denyMessage(task, resource, NaruAction.CALL, access);
-            if (task != null) {
-                task.addHistory(NaruMessage.engine(NMsg.ofC(deny).asError()));
+            if (access.requiresApproval() && NaruAccessGuard.consumeApproval(task, resource, NaruAction.CALL)) {
+                // a one-shot operator approval covers this exact call
+            } else if (access.requiresApproval()) {
+                net.thevpc.naru.api.access.NaruApprovalTicket ticket =
+                        NaruAccessGuard.requestApproval(task, resource, NaruAction.CALL, access);
+                String msg = NaruAccessGuard.approvalMessage(task, resource, NaruAction.CALL, access, ticket);
+                if (task != null) {
+                    task.addHistory(NaruMessage.engine(NMsg.ofC(msg).asWarning()));
+                }
+                return msg;
+            } else {
+                String deny = NaruAccessGuard.denyMessage(task, resource, NaruAction.CALL, access);
+                if (task != null) {
+                    task.addHistory(NaruMessage.engine(NMsg.ofC(deny).asError()));
+                }
+                return deny;
             }
-            return deny;
         }
         try {
             return tool.execute(new NaruToolCallContextImpl(arguments, task));

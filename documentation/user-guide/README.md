@@ -16,6 +16,7 @@
 | [Context compaction](content/compaction.md)             | ✅ |
 | [Session settings and the env chain](content/session-settings.md) | ✅ |
 | [Model assessment](content/model-assessment.md)           | ✅ |
+| [Thinking control](content/thinking-control.md)           | ✅ |
 | More guides (routines, tools, ...)                | 🚧 coming |
 
 ---
@@ -49,3 +50,4 @@
 - [`/compact` directive reference](content/compaction.md#7-directives)
 - [Override a file-tool cap per task, session or project](content/session-settings.md#3-narufs-the-file-tool-limits)
 - [Tune the Ollama context window and keep a local model resident](content/session-settings.md#4-ollama-local-model-request-knobs)
+- [Thinking control: `/thinking`, desktop states, and adding a preset without a release](content/thinking-control.md)

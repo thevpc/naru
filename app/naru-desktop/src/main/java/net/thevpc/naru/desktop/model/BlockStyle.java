@@ -63,7 +63,7 @@ public record BlockStyle(String label,
         // promotes this block (TranscriptModel.liveBlockFor) so one answer is one card rather
         // than a raw echo plus a message.
         STYLES.put(NaruLogMode.MODEL_RESPONSE,
-                style("Answer", new Color(0x455A64), false, false, false, Audience.CONVERSATION, Lifecycle.DURABLE));
+                style("Answer", new Color(0x455A64), true, false, false, Audience.CONVERSATION, Lifecycle.DURABLE));
         // A reply to a directive (a path, a listing) and, on the error path, a turn-fatal message.
         // Both are things the user must see: a directive's result is why they typed it, and a
         // failure they never saw is a failure they cannot act on.

@@ -12,6 +12,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
+        <naru.test.userHome>${project.build.directory}/test-user-home</naru.test.userHome>
     </properties>
     <modules>
         <module>naru-store-file</module>
@@ -43,5 +44,18 @@
         <module>llama-cpp</module>
     </modules>
     <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <!-- Keep every module test's personal NARU layer under target/, never ~/.naru. -->
+                    <systemPropertyVariables>
+                        <naru.userHome>${naru.test.userHome}</naru.userHome>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
     </build>
 </project>

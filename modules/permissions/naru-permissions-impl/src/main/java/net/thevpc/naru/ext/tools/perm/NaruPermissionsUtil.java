@@ -92,6 +92,9 @@ public final class NaruPermissionsUtil {
         if ("FALSE".equals(t) || "NO".equals(t)) {
             return NaruAccessEffect.DENY;
         }
+        if ("APPROVE".equals(t) || "APPROVAL".equals(t)) {
+            return NaruAccessEffect.ASK;
+        }
         try {
             return NaruAccessEffect.valueOf(t);
         } catch (IllegalArgumentException e) {

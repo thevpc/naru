@@ -5,6 +5,7 @@ import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.model.*;
 import net.thevpc.naru.api.registry.NaruDirectiveBase;
+import net.thevpc.naru.api.registry.NaruModelDiscoveryIssue;
 import net.thevpc.naru.api.routine.NaruStmtResult;
 import net.thevpc.naru.api.util.NaruUtils;
 import net.thevpc.nuts.cmdline.NArg;
@@ -34,6 +35,30 @@ public class NaruModelDirective extends NaruDirectiveBase {
                 NMsg msg = NMsg.ofC("%s", task.model().toText());
                 context.outln(msg);
                 return NaruStmtResult.ofSuccess(NElement.of(task.model().toText().filteredText()),null);
+            }
+        });
+        register(new AbstractSubCommand("show", NText.ofPlain("show current model and thinking capability")) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                NaruTask task = context.task();
+                context.outln(NMsg.ofC("Model : %s", task.model().toText()));
+                NaruThinkingSupport.Lookup lookup = NaruThinkingSupport.lookup(
+                        task.session(), task.model(), false);
+                context.outln(NMsg.ofC("Thinking capability : %s (%s)",
+                        NaruThinkingResolver.describe(lookup.capability()),
+                        NaruThinkingSupport.describeSource(lookup)));
+                String stale = NaruThinkingSupport.presetStaleWarning(task);
+                if (stale != null) {
+                    context.outln(NMsg.ofC("Warning: %s", stale).asWarning());
+                }
+                for (NaruThinkingPresets.Problem problem : NaruThinkingPresets.problems()) {
+                    context.outln(NMsg.ofC("Warning: preset file %s", problem.describe()).asWarning());
+                }
+                return NaruStmtResult.ofSuccess(NElement.ofObjectBuilder()
+                        .set("model", task.model().toText().filteredText())
+                        .set("thinkingCapability", NaruThinkingResolver.describe(lookup.capability()))
+                        .set("thinkingSource", NaruThinkingSupport.describeSource(lookup))
+                        .build());
             }
         });
         register(new AbstractSubCommand("use", NText.ofPlain("select model"),
@@ -126,6 +151,53 @@ public class NaruModelDirective extends NaruDirectiveBase {
                     }
                 }
                 return executeList(context, cmdLine);
+            }
+        });
+        register(new AbstractSubCommand("catalog", NText.ofPlain("show cached model capability catalog"),
+                new SubCommandHelp("[--refresh]", "show capability facts for registered models (cached per session)")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                boolean refresh = false;
+                while (cmdLine.hasNext()) {
+                    NArg a = cmdLine.next().get();
+                    if ("--refresh".equals(a.key())) refresh = true;
+                }
+                NaruTask task = context.task();
+                List<NaruModelCapabilityCatalog.Entry> entries =
+                        NaruModelCapabilityCatalog.snapshot(task.session(), refresh);
+                if (entries.isEmpty()) {
+                    context.outln("no models in catalog");
+                    return NaruStmtResult.ofSuccess(NaruModelCapabilityCatalog.toElement(entries));
+                }
+                for (NaruModelCapabilityCatalog.Entry e : entries) {
+                    context.outln(NMsg.ofC("%s/%s  context=%d  tools=%s  vision=%s  thinking=%s  streaming=%s  free=%s  local=%s  keys=%s",
+                            e.provider(), e.model(), e.contextLength(), e.tools(), e.vision(), e.thinking(),
+                            e.streaming(), e.free(), e.local(), e.keys()));
+                }
+                return NaruStmtResult.ofSuccess(NaruModelCapabilityCatalog.toElement(entries));
+            }
+        });
+        register(new AbstractSubCommand("route", NText.ofPlain("show the ordered model fallback chain"),
+                new SubCommandHelp("[<provider/model>]", "show primary and configured model.fallbacks for current or given model")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                NaruTask task = context.task();
+                NaruModelConfig base = task.model();
+                if (cmdLine.hasNext()) {
+                    String token = cmdLine.next().get().image();
+                    NaruModelKey parsed = NaruModelKey.parse(token).orNull();
+                    if (parsed != null) base = new NaruModelConfig(parsed.provider(), parsed.model());
+                }
+                List<NaruModelConfig> chain = NaruModelRouter.candidates(task, base);
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < chain.size(); i++) {
+                    if (i > 0) sb.append(" -> ");
+                    sb.append(chain.get(i).key());
+                }
+                context.outln(sb.toString());
+                return NaruStmtResult.ofSuccess(NElement.ofString(sb.toString()));
             }
         });
         register(new AbstractSubCommand("add", NText.ofPlain("create or update a model registration"),
@@ -521,6 +593,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
         if (allModels.isEmpty()) {
             NMsg msg = NMsg.ofC("No available models found. Check if %s is running ('/ollama status') or configure an API key for a cloud provider (e.g. 'openrouter.apiKey', 'gemini.apiKey', 'groq.apiKey').", NMsg.ofStyledPrimary1("ollama")).asError();
             context.errln(msg);
+            reportDiscoveryIssues(context, task.session());
             return NaruStmtResult.ofError();
         }
 
@@ -574,6 +647,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
             String crit = filter != null ? "'" + filter + "'" : (providerFilter != null ? "provider '" + providerFilter + "'" : "criteria");
             NMsg msg = NMsg.ofC("No available models found matching %s (%s total models available).", crit, allModels.size());
             context.outln(msg);
+            reportDiscoveryIssues(context, task.session());
             return NaruStmtResult.ofSuccess();
         }
 
@@ -648,6 +722,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
                 NMsg.ofStyledPrimary1("provider/model")
         );
         context.outln(hint);
+        reportDiscoveryIssues(context, task.session());
         return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
     }
 
@@ -843,6 +918,13 @@ public class NaruModelDirective extends NaruDirectiveBase {
             return NaruStmtResult.ofError();
         }
         TreeMap<String, NaruModelRegistration> sorted = new TreeMap<>(regs);
+        // refresh discovery so the diagnostics below reflect the current registration set
+        if (task.session() != null && task.session().registry() != null) {
+            try {
+                task.session().registry().modelsKeys(task.session());
+            } catch (RuntimeException ignored) {
+            }
+        }
         int width = 0;
         for (String id : sorted.keySet()) {
             width = Math.max(width, id.length());
@@ -887,6 +969,7 @@ public class NaruModelDirective extends NaruDirectiveBase {
             context.outln(row);
             context.outln(row.toString());
         }
+        reportDiscoveryIssues(context, task.session());
         return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
     }
 
@@ -1051,6 +1134,60 @@ public class NaruModelDirective extends NaruDirectiveBase {
         }
         NOptional<String> v = e.asStringValue();
         return v != null && v.isPresent() ? v.get() : e.toString();
+    }
+
+    private static void reportDiscoveryIssues(SubCommandContext context, NaruSession session) {
+        if (session == null || session.registry() == null) {
+            return;
+        }
+        List<NaruModelDiscoveryIssue> issues;
+        try {
+            issues = session.registry().modelDiscoveryIssues(session);
+        } catch (RuntimeException e) {
+            context.outln(NMsg.ofC("Provider model discovery diagnostics failed: %s", e.getMessage()));
+            return;
+        }
+        if (issues == null || issues.isEmpty()) {
+            return;
+        }
+        context.outln(NMsg.ofC("Provider model discovery issues (%s):", issues.size()));
+        for (NaruModelDiscoveryIssue issue : issues) {
+            context.outln(NMsg.ofC("  %s — %s", issue.describe(), actionableHint(issue)));
+        }
+    }
+
+    private static String actionableHint(NaruModelDiscoveryIssue issue) {
+        String m = issue.message() == null ? "" : issue.message().toLowerCase(Locale.ROOT);
+        switch (issue.kind()) {
+            case DISABLED:
+                return "set --enabled=true on the registration to expose its models";
+            case FILTERED:
+                return "fix the declared --model/--models list or set models=auto";
+            case UNAVAILABLE:
+            case EMPTY:
+            case FAILED:
+            default:
+                if (m.contains("api key")) {
+                    return "configure --apiKey or the provider's environment variable, then retry";
+                }
+                if (m.contains("balance") || m.contains("quota") || m.contains("403")) {
+                    return "check billing/quota for this provider or use another key/registration";
+                }
+                if (m.contains("429") || m.contains("rate limit")) {
+                    return "rate limited: retry later or switch provider/model";
+                }
+                if (m.contains("401") || m.contains("unauthorized") || m.contains("forbidden")) {
+                    return "check --apiKey credentials and endpoint permissions";
+                }
+                if (m.contains("models path")) {
+                    return "set --modelsPath or the provider's URL/path in /model registered";
+                }
+                if (m.contains("connect") || m.contains("timeout") || m.contains("unreachable")
+                        || m.contains("refused") || m.contains("unknown host")) {
+                    return "check --url and that the endpoint is reachable, then retry";
+                }
+                return "verify the registration with /model registered and its endpoint/credentials";
+        }
     }
 
     private static NaruStmtResult fail(SubCommandContext context, NMsg msg) {

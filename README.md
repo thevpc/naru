@@ -195,16 +195,17 @@ nice-to-have list is broader product work.
 - [ ] **Prove checkpoint recovery.** Inject failures between checkpoint pieces and verify
   that reloads remain valid, message references never dangle, and file-store compatibility
   is preserved.
-- [ ] **Run the file-store tests in a writable test environment.** The current test setup
-  needs a configurable temporary Nuts home so it can run without writing to a user-global
-  directory.
+- [x] **Run the file-store tests in a writable test environment.** Test JVMs point
+  `naru.userHome` at a per-module `target/test-user-home` (overridable with
+  `-Dnaru.test.userHome=...`), so file-store and agent tests never touch the user's
+  global `~/.naru`.
 
 ### Nice to have
 
 - [x] Add an embedding provider SPI (OpenAI-compatible, Ollama and native Gemini wires, batched inputs with dimension and usage).
 - [ ] Add a pgvector integration.
 - [ ] Add a first-party retrieval-augmented generation (RAG) pipeline.
-- [ ] Surface detailed provider model-discovery errors in `/model list`.
+- [x] Surface detailed provider model-discovery errors in `/model list` (and `/model registered`).
 - [ ] Add end-to-end examples for application-owned stores and backend turn handling.
 - [ ] Review model capability metadata and tune per-model context limits as provider
   catalogs evolve.

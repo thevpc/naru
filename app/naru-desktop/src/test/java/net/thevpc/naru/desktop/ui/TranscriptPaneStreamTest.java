@@ -147,6 +147,52 @@ class TranscriptPaneStreamTest {
     }
 
     @Test
+    void aStreamingAnswerRendersMarkdownWhileItIsStillOpen() throws Exception {
+        buildPane();
+        onEdt(() -> model.onBatch(List.of(
+                new TranscriptEvent.Chunk("m1", NaruLogMode.MODEL_RESPONSE,
+                        "## Plan\n\nUse **bold** now", true, 1)), host));
+
+        String first = awaitBodyHtml(html -> html.contains("Plan")
+                && html.contains("<b>bold</b>") && !html.contains("## Plan"));
+        assertFalse(first.contains("## Plan"), "heading markers are gone while streaming: " + first);
+
+        onEdt(() -> model.onBatch(List.of(
+                new TranscriptEvent.Chunk("m1", NaruLogMode.MODEL_RESPONSE,
+                        "\n\n```java\nint x = 1;\n```", false, 1)), host));
+        String second = awaitBodyHtml(html -> html.contains("int x = 1;")
+                && !html.contains("```"));
+        assertTrue(second.contains("int x = 1;"), second);
+        assertFalse(second.contains("```"), "the fence markers are gone while streaming: " + second);
+        assertTrue(pane.cellTextAt(0).contains("Use **bold** now"),
+                "the block still holds the Markdown source");
+    }
+
+    private String awaitBodyHtml(java.util.function.Predicate<String> ready) throws Exception {
+        long until = System.currentTimeMillis() + 10_000;
+        String html = "";
+        while (System.currentTimeMillis() < until) {
+            String[] out = new String[1];
+            SwingUtilities.invokeAndWait(() -> {
+                for (int i = 0; i < cards().getComponentCount(); i++) {
+                    if (cards().getComponent(i) instanceof JPanel card
+                            && card.getClientProperty("transcript.body") instanceof JEditorPane body) {
+                        out[0] = body.getText();
+                        return;
+                    }
+                }
+                out[0] = "";
+            });
+            html = out[0] == null ? "" : out[0];
+            if (ready.test(html)) {
+                return html;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("the streamed Markdown never rendered; last html: " + html);
+    }
+
+    @Test
     void theLogsTabKeepsTheStoredConversationInsteadOfGoingBlank() throws Exception {
         // A restarted session has only durable messages — the raw engine output the Logs tab
         // normally shows is not persisted. Hiding messages there left the tab empty after a
@@ -185,6 +231,28 @@ class TranscriptPaneStreamTest {
 
             pane.setLevelFilter("Info");
             assertEquals(1, pane.rowCount(), "and going back to Info hides them again");
+        });
+    }
+
+    @Test
+    void finerInvokeProgressLinesStayOutOfTheConversationUntilDebugIsChosen() throws Exception {
+        buildPane();
+        onEdt(() -> {
+            model.onBatch(List.of(
+                    new TranscriptEvent.Message("u1", 1, 1, NaruMessage.user("hello")),
+                    new TranscriptEvent.Message("i1", 1, 2, NaruMessage.engine(
+                            NMsg.ofC("[1] invoke : %s", "/print hi")
+                                    .asFiner().withIntent(NMsgIntent.PROGRESS)))), host);
+            assertEquals(1, pane.rowCount(),
+                    "a FINER invoke line is engine progress, not conversation: Info hides it");
+            assertTrue(pane.cellTextAt(0).contains("hello"));
+
+            pane.setLevelFilter("Debug");
+            assertEquals(2, pane.rowCount(), "Debug raises the floor enough to show FINER lines");
+            assertTrue(pane.cellTextAt(1).contains("invoke :"), pane.cellTextAt(1));
+
+            pane.setLevelFilter("Info");
+            assertEquals(1, pane.rowCount(), "and Info hides it again");
         });
     }
 

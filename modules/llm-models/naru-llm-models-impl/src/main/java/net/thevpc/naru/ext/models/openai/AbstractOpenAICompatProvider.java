@@ -318,12 +318,25 @@ public abstract class AbstractOpenAICompatProvider extends AbstractNaruModelProv
         NaruThinkingCapability thinking = declared;
         if (thinking == null && "ollama".equalsIgnoreCase(type())) {
             // Ollama's /api/show reports the exact values the model accepts, which
-            // is more precise than any preset. A plain toggle is the only shape the
-            // legacy array can report, so keep the preset's gpt-oss level default
-            // in that case.
+            // is more precise than any preset. UNKNOWN means the probe did not
+            // succeed; otherwise a reported no-thinking/richer shape wins, while
+            // a plain legacy toggle keeps a richer preset (gpt-oss ladder).
             NaruThinkingCapability detected = capabilities.thinkingCapability();
-            if (detected.depthKind() == NaruThinkingCapability.DepthKind.LADDER
-                    || detected.depthKind() == NaruThinkingCapability.DepthKind.BUDGET) {
+            if (capabilities != NaruModelCapabilitiesImpl.UNKNOWN) {
+                boolean richerDetected = detected.depthKind() == NaruThinkingCapability.DepthKind.LADDER
+                        || detected.depthKind() == NaruThinkingCapability.DepthKind.BUDGET;
+                boolean reportedNone = !detected.isThinking();
+                if (richerDetected || reportedNone) {
+                    thinking = detected;
+                }
+            }
+        }
+        if (thinking == null && "llamacpp".equalsIgnoreCase(type())) {
+            // llama.cpp's /props reports chat_template_caps.reasoning_effort_levels
+            // on recent builds; that probed shape is more precise than the
+            // generic template-toggle preset, while an absent probe keeps it.
+            NaruThinkingCapability detected = capabilities.thinkingCapability();
+            if (detected.isThinking()) {
                 thinking = detected;
             }
         }

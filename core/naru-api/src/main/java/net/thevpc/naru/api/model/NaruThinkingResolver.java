@@ -129,7 +129,8 @@ public final class NaruThinkingResolver {
             switch (c.thinkingKind()) {
                 case TOGGLE:
                     tt = NaruThinkingRequest.ThinkingType.ENABLED;
-                    if (s.isBudget() || (s.isRank() && s.rank() != NaruThinkingRank.MINIMAL)) {
+                    if (c.depthKind() == NaruThinkingCapability.DepthKind.NONE
+                            && (s.isBudget() || (s.isRank() && s.rank() != NaruThinkingRank.MINIMAL))) {
                         tex = NaruThinkingExactness.COERCED;
                         st.issue(tex, "this model only supports on/off; the requested depth becomes 'on'");
                     }

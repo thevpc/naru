@@ -876,6 +876,25 @@ public interface NaruSession {
                               NDuration duration);
 
     /**
+     * Announces a completed model call including the reasoning-token breakdown. The default
+     * forwards to the older eight-argument form with the breakdown omitted, so callers and
+     * sessions that do not know about thinking tokens remain compatible; the value is a
+     * subset of {@code completionTokens} and is {@code -1} when unreported.
+     */
+    default void reportModelCallUsage(NaruTask task,
+                                      NaruModelKey model,
+                                      long promptTokens,
+                                      long completionTokens,
+                                      long cacheWriteTokens,
+                                      long cacheReadTokens,
+                                      long thinkingTokens,
+                                      Map<String, String> labels,
+                                      NDuration duration) {
+        reportModelCallUsage(task, model, promptTokens, completionTokens, cacheWriteTokens,
+                cacheReadTokens, labels, duration);
+    }
+
+    /**
      * Returns all routines available in this session.
      *
      * @return a list of routine resource info, never null

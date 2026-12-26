@@ -63,7 +63,20 @@ public class NaruAnthropicRequestSerializer implements NaruCacheAwareRequestSeri
     @Override
     public NElement serialize(NaruModelRequest request, NaruModelConfig model, NaruModelContext context,
                               NaruCachePlanView plan) {
+        return serialize(request, model, context, plan, false);
+    }
+
+    @Override
+    public NElement serialize(NaruModelRequest request, NaruModelConfig model, NaruModelContext context,
+                              NaruCachePlanView plan, boolean stream) {
         NObjectElementBuilder body = NElement.ofObjectBuilder();
+
+        // Only set when streaming so a batch body stays byte-identical to the
+        // pre-streaming shape, and a streaming request is explicit rather than
+        // relying on Anthropic's own default endpoint behaviour.
+        if (stream) {
+            body.set("stream", true);
+        }
 
         body.set("model", model.model());
 

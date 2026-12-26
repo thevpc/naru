@@ -42,13 +42,14 @@ public class NaruPermissionsDirectiveProvider extends NaruDirectiveProviderBase 
     static final String USAGE_ADD =
             "usage: /permission add <id> [--type=file|dir|tool|directive|url|shell|model|*] "
                     + "[--pattern=g[,g...]] [--actions=r,w,x] [--subjects=user:a,group:b,agent,*] "
-                    + "[--kind=user|agent|system] [--effect=allow|deny] [--index=N] [--desc=...]";
+                    + "[--kind=user|agent|system] [--effect=allow|deny|ask] [--index=N] [--desc=...]";
     static final String USAGE_MOVE =
             "usage: /permission move <id> --index=N | --before=id | --after=id";
 
     public NaruPermissionsDirectiveProvider() {
         super("permissions");
         this.registerDirective(new NaruPermissionDirective());
+        this.registerDirective(new NaruApprovalDirective());
     }
 
     public static class NaruPermissionDirective extends NaruDirectiveBase {
@@ -277,7 +278,7 @@ public class NaruPermissionsDirectiveProvider extends NaruDirectiveProviderBase 
         NaruAccessRequest request = request(context, p);
         NaruAccessDecision d = explain ? policy.explain(request) : policy.check(request);
         NTextBuilder sb = NTextBuilder.of();
-        sb.append(d.allowed() ? "ALLOW" : "DENY")
+        sb.append(d.requiresApproval() ? "ASK" : (d.allowed() ? "ALLOW" : "DENY"))
                 .append(' ').append(request.resource().type().id())
                 .append(' ').append(request.resource().locator())
                 .append(' ').append(request.action().id())
@@ -305,6 +306,88 @@ public class NaruPermissionsDirectiveProvider extends NaruDirectiveProviderBase 
         // "check" is a question, so a denied answer is a failed statement a script can
         // branch on; "explain" is a report and always succeeds.
         return (!explain && !d.allowed()) ? NaruStmtResult.ofError() : NaruStmtResult.ofSuccess(NElement.of(sb.toString()));
+    }
+
+    public static class NaruApprovalDirective extends NaruDirectiveBase {
+
+        public NaruApprovalDirective() {
+            super("approval", "permission", "list, approve or deny pending access approvals");
+            noCommand("list");
+            register(new AbstractSubCommand("list", NText.ofPlain("list pending approval tickets")) {
+                @Override
+                public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                    NaruApprovalsExtension ext = NaruApprovalsExtension.of(context.task().session());
+                    if (ext == null) {
+                        return fail(context, "the approvals extension is not installed");
+                    }
+                    List<net.thevpc.naru.api.access.NaruApprovalTicket> pending = ext.pending();
+                    if (pending.isEmpty()) {
+                        context.outln("no pending approvals");
+                        return NaruStmtResult.ofSuccess(NElement.of(""));
+                    }
+                    context.outln(pending.size() + " pending approval(s):");
+                    for (net.thevpc.naru.api.access.NaruApprovalTicket t : pending) {
+                        context.outln("  " + t.id() + "  task=" + t.taskId() + "  "
+                                + t.action().id() + " " + t.resourceType().id() + " " + t.locator()
+                                + (t.actor() == null ? "" : "  actor=" + t.actor())
+                                + (t.ruleId() == null ? "" : "  rule=" + t.ruleId()));
+                    }
+                    return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
+                }
+            });
+            register(new AbstractSubCommand("approve", NText.ofPlain("approve a pending ticket (once, or --always)")) {
+                @Override
+                public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                    NaruApprovalsExtension ext = NaruApprovalsExtension.of(context.task().session());
+                    if (ext == null) {
+                        return fail(context, "the approvals extension is not installed");
+                    }
+                    String id = null;
+                    boolean always = false;
+                    while (cmdLine.hasNext()) {
+                        String tok = cmdLine.next().get().image();
+                        if ("--always".equals(tok)) {
+                            always = true;
+                        } else if (id == null) {
+                            id = tok;
+                        } else {
+                            return fail(context, "usage: /approval approve <id> [--always]");
+                        }
+                    }
+                    if (id == null) {
+                        return fail(context, "usage: /approval approve <id> [--always]");
+                    }
+                    try {
+                        net.thevpc.naru.api.access.NaruApprovalTicket t = ext.decide(id, true, always);
+                        context.outln("approval " + t.id() + (always
+                                ? " approved always" : " approved once (retry the action)"));
+                        return NaruStmtResult.ofSuccess(t.toElement());
+                    } catch (RuntimeException e) {
+                        return fail(context, e.getMessage());
+                    }
+                }
+            });
+            register(new AbstractSubCommand("deny", NText.ofPlain("deny a pending ticket")) {
+                @Override
+                public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                    NaruApprovalsExtension ext = NaruApprovalsExtension.of(context.task().session());
+                    if (ext == null) {
+                        return fail(context, "the approvals extension is not installed");
+                    }
+                    if (!cmdLine.hasNext()) {
+                        return fail(context, "usage: /approval deny <id>");
+                    }
+                    String id = cmdLine.next().get().image();
+                    try {
+                        net.thevpc.naru.api.access.NaruApprovalTicket t = ext.decide(id, false, false);
+                        context.outln("approval " + t.id() + " denied");
+                        return NaruStmtResult.ofSuccess(t.toElement());
+                    } catch (RuntimeException e) {
+                        return fail(context, e.getMessage());
+                    }
+                }
+            });
+        }
     }
 
     static final class Parsed {

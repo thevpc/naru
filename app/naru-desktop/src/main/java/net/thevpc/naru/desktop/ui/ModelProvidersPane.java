@@ -135,6 +135,7 @@ public final class ModelProvidersPane extends JPanel {
     /** Set while the pane moves the table selection, so a refresh is never read as a switch. */
     private boolean syncingSelection;
 
+    private JButton newButton;
     private JButton saveButton;
     private JButton toggleButton;
     private JButton deleteButton;
@@ -444,10 +445,12 @@ public final class ModelProvidersPane extends JPanel {
         projectChoice.addActionListener(e -> refreshStates());
         userChoice.addActionListener(e -> refreshStates());
 
+        newButton = GlyphButton.of("＋", "Start a new registration (clear the form)");
         saveButton = GlyphButton.of("✓", "Write every changed field into the chosen scope");
         toggleButton = GlyphButton.of("⏻", "Enable or disable the selected registration");
         deleteButton = GlyphButton.of("×", "Delete the selected registration from the chosen scope");
         reloadButton = GlyphButton.of("⟳", "Reload the registrations and refetch the model lists");
+        newButton.addActionListener(e -> startNewRegistration());
         saveButton.addActionListener(e -> saveForm());
         toggleButton.addActionListener(e -> toggleEnabled());
         deleteButton.addActionListener(e -> deleteRegistration());
@@ -461,6 +464,7 @@ public final class ModelProvidersPane extends JPanel {
         scopes.add(projectChoice);
         scopes.add(userChoice);
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        buttons.add(newButton);
         buttons.add(saveButton);
         buttons.add(toggleButton);
         buttons.add(deleteButton);
@@ -729,6 +733,19 @@ public final class ModelProvidersPane extends JPanel {
             status.setText(changed.size() + " unsaved change"
                     + (changed.size() == 1 ? "" : "s") + ": " + String.join(", ", changed));
         }
+    }
+
+    /**
+     * Clear the form so a new registration starts from a blank page. Without this, adding an
+     * endpoint meant retyping over a selected row and remembering that the id field is what turns
+     * the save into a create.
+     */
+    private void startNewRegistration() {
+        table.clearSelection();
+        bindForm(null);
+        idField.setText("");
+        idField.requestFocusInWindow();
+        status.setText("New registration — type an id and parameters, then save with ✓");
     }
 
     private void saveForm() {

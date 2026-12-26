@@ -3,6 +3,7 @@ package net.thevpc.naru.ext.tools.tasks;
 import net.thevpc.naru.api.agent.*;
 import net.thevpc.naru.api.routine.NaruStmtResult;
 import net.thevpc.naru.api.task.NaruTask;
+import net.thevpc.naru.api.task.NaruRunTrace;
 import net.thevpc.naru.api.task.NaruTaskStackFrame;
 import net.thevpc.naru.api.task.NaruTaskStackItem;
 import net.thevpc.naru.api.registry.NaruDirectiveBase;
@@ -22,6 +23,32 @@ public class NaruTaskDirective extends NaruDirectiveBase {
     public NaruTaskDirective() {
         super("task", "task", "manage tasks", "tasks", "t");
         noCommand("list");
+        register(new AbstractSubCommand("tree", NText.ofPlain("show the run trace tree"),
+                new SubCommandHelp("[<id>]", "show the task tree with status, model, history/tool counts and errors")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                Long id = null;
+                if (!cmdLine.isEmpty()) {
+                    id = NLiteral.of(cmdLine.next().get().image()).asLong().orNull();
+                }
+                NaruRunTrace trace = NaruRunTrace.snapshot(context.task().session());
+                if (id != null) {
+                    NaruRunTrace.Node node = trace.find(id);
+                    if (node == null) {
+                        context.outln(NMsg.ofC("task not found %s", id));
+                        return NaruStmtResult.ofError(NMsg.ofC("task not found %s", id));
+                    }
+                    String text = trace.formatPlain(node);
+                    context.outln(text);
+                    return NaruStmtResult.ofSuccess(node.toElement());
+                }
+                String text = trace.formatPlain();
+                if (text.isEmpty()) text = "(no tasks)";
+                context.outln(text);
+                return NaruStmtResult.ofSuccess(trace.toElement());
+            }
+        });
         register(new AbstractSubCommand("current", NText.ofPlain("display current task")) {
             @Override
             public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {

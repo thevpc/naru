@@ -5,8 +5,11 @@ import net.thevpc.naru.api.agent.NaruSessionUsageListener;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelKey;
 import net.thevpc.naru.api.model.NaruProviderRateLimitInfo;
+import net.thevpc.naru.api.model.NaruMessage;
 import net.thevpc.naru.api.registry.NaruSessionExtension;
 import net.thevpc.naru.api.task.NaruTask;
+import net.thevpc.nuts.elem.NElement;
+import net.thevpc.nuts.text.NMsg;
 import net.thevpc.nuts.time.NDuration;
 import net.thevpc.nuts.util.NStringUtils;
 
@@ -41,6 +44,7 @@ public class NaruBudgetExtension implements NaruSessionExtension, NaruSessionUsa
 
     private NaruSession session;
     private NaruBudgetService budgetService;
+    private final java.util.Set<String> notifiedAlerts = new java.util.concurrent.ConcurrentHashMap().newKeySet();
 
     @Override
     public String name() {
@@ -104,6 +108,42 @@ public class NaruBudgetExtension implements NaruSessionExtension, NaruSessionUsa
                 Instant.now(),
                 duration
         ));
+        notifyCapAlerts(task);
+    }
+
+    @Override
+    public String refuseModelRequest(NaruTask task) {
+        if (budgetService == null) return null;
+        for (NaruBudgetCapStatus st : budgetService.capStatuses(task)) {
+            if (st.exceeded()) {
+                return "budget cap '" + st.cap().id() + "' exceeded: " + st.usedTokens()
+                        + " / " + st.limitTokens() + " tokens";
+            }
+        }
+        return null;
+    }
+
+    private void notifyCapAlerts(NaruTask task) {
+        if (session == null || budgetService == null) return;
+        for (NaruBudgetCapStatus st : budgetService.capStatuses(task)) {
+            if (!st.warning() && !st.exceeded()) continue;
+            String level = st.exceeded() ? "exceeded" : "warning";
+            String key = st.cap().id() + ":" + level;
+            if (!notifiedAlerts.add(key)) continue;
+            String msg = "budget cap '" + st.cap().id() + "' " + level + ": "
+                    + st.usedTokens() + " / " + st.limitTokens() + " tokens";
+            try {
+                session.fireEvent("budget-cap-alert", Map.of(
+                        "cap", NElement.ofString(st.cap().id()),
+                        "level", NElement.ofString(level),
+                        "usedTokens", NElement.ofLong(st.usedTokens()),
+                        "limitTokens", NElement.ofLong(st.limitTokens())));
+            } catch (RuntimeException ignored) {
+            }
+            if (task != null) {
+                task.addHistory(NaruMessage.engine(NMsg.ofC(msg).asWarning()));
+            }
+        }
     }
 
     /**

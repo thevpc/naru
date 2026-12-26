@@ -96,6 +96,16 @@ public class NaruBudgetDirective extends NaruDirectiveBase {
                 return executePrice(context, cmdLine);
             }
         });
+        register(new AbstractSubCommand("cap", NText.ofPlain("manage token caps and threshold alerts"),
+                new SubCommandHelp("list", "list configured caps with current usage"),
+                new SubCommandHelp("set <id> --max-tokens=N [--warn-percent=80] [--scope=project|session|task] [--label k=v]...",
+                        "persist a project-level token cap; default scope is this session"),
+                new SubCommandHelp("unset <id>", "remove a persisted cap")) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                return executeCap(context, cmdLine);
+            }
+        });
         register(new AbstractSubCommand("label", NText.ofPlain("manage the user-defined labels stamped on this task's model calls"),
                 new SubCommandHelp("set <key>=<value>...", "add or replace labels on the current task"),
                 new SubCommandHelp("unset <key>...", "remove labels from the current task"),
@@ -106,6 +116,133 @@ public class NaruBudgetDirective extends NaruDirectiveBase {
                 return executeLabel(context, cmdLine);
             }
         });
+    }
+
+    // ── /budget cap ... ───────────────────────────────────────────────────────
+
+    public NaruStmtResult executeCap(SubCommandContext context, NCmdLine cmdLine) {
+        NaruTask task = context.task();
+        NaruSession session = task.session();
+        NaruBudgetService svc = NaruBudgetExtension.budget(session);
+        String sub = cmdLine.isEmpty() ? "list" : cmdLine.next().get().image();
+        switch (sub) {
+            case "list": {
+                if (svc.caps().isEmpty()) {
+                    context.outln("no budget caps configured");
+                    return NaruStmtResult.ofSuccess(NElement.of(""));
+                }
+                Map<String, NaruBudgetCapStatus> statuses = new LinkedHashMap<>();
+                if (task != null) {
+                    for (NaruBudgetCapStatus st : svc.capStatuses(task)) statuses.put(st.cap().id(), st);
+                }
+                for (NaruBudgetCap cap : svc.caps().values()) {
+                    NaruBudgetCapStatus st = statuses.get(cap.id());
+                    String labels = cap.labels().isEmpty() ? "*" : cap.labels().entrySet().stream()
+                            .sorted(Map.Entry.comparingByKey())
+                            .map(e -> e.getKey() + "=" + e.getValue())
+                            .collect(Collectors.joining(","));
+                    if (st == null) {
+                        context.outln(NMsg.ofC("cap %s  max-tokens=%d  warn=%d%%  labels=%s  (not active for this task)",
+                                cap.id(), cap.maxTokens(), cap.warnPercent(), labels));
+                    } else {
+                        String state = st.exceeded() ? "EXCEEDED" : (st.warning() ? "warning" : "ok");
+                        context.outln(NMsg.ofC("cap %s  max-tokens=%d  used=%d  remaining=%d  %s  labels=%s",
+                                cap.id(), cap.maxTokens(), st.usedTokens(), st.remainingTokens(), state, labels));
+                    }
+                }
+                return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
+            }
+            case "set": {
+                String id = null;
+                long maxTokens = -1;
+                int warnPercent = 80;
+                String scope = "session";
+                Map<String, String> labels = new LinkedHashMap<>();
+                while (cmdLine.hasNext()) {
+                    NArg a = cmdLine.next().get();
+                    if (a.isOption()) {
+                        String key = a.key();
+                        String val = a.getStringValue().orElse(null);
+                        if (val == null && cmdLine.hasNext() && !cmdLine.peek().get().isOption()) {
+                            val = cmdLine.next().get().image();
+                        }
+                        switch (key) {
+                            case "--max-tokens":
+                            case "--maxTokens": {
+                                try {
+                                    maxTokens = Long.parseLong(val);
+                                } catch (RuntimeException ex) {
+                                    return fail(context, NMsg.ofC("Error: invalid --max-tokens '%s'", val));
+                                }
+                                break;
+                            }
+                            case "--warn-percent":
+                            case "--warnPercent": {
+                                try {
+                                    warnPercent = Integer.parseInt(val);
+                                } catch (RuntimeException ex) {
+                                    return fail(context, NMsg.ofC("Error: invalid --warn-percent '%s'", val));
+                                }
+                                break;
+                            }
+                            case "--scope":
+                                scope = val == null ? "" : val.trim().toLowerCase(Locale.ROOT);
+                                break;
+                            case "--label": {
+                                int eq = val == null ? -1 : val.indexOf('=');
+                                if (eq <= 0) return fail(context, NMsg.ofC("Error: --label expects key=value, got '%s'", val));
+                                labels.put(val.substring(0, eq), val.substring(eq + 1));
+                                break;
+                            }
+                            default:
+                                return fail(context, NMsg.ofC("Error: unknown option '%s' (usage: /budget cap set <id> --max-tokens=N [--warn-percent=N] [--scope=project|session|task] [--label k=v])", key));
+                        }
+                    } else if (id == null) {
+                        id = a.image();
+                    } else {
+                        return fail(context, NMsg.ofC("Error: unexpected argument '%s'", a.image()));
+                    }
+                }
+                if (id == null || id.isBlank()) {
+                    return fail(context, NMsg.ofC("%s", "Error: cap set needs an id (usage: /budget cap set <id> --max-tokens=N)"));
+                }
+                if (maxTokens <= 0) {
+                    return fail(context, NMsg.ofC("%s", "Error: cap set needs --max-tokens=N (N > 0)"));
+                }
+                if (warnPercent <= 0 || warnPercent > 100) {
+                    return fail(context, NMsg.ofC("%s", "Error: --warn-percent must be in 1..100"));
+                }
+                if ("project".equals(scope)) {
+                    // no scope label: applies to every call in the project
+                } else if ("session".equals(scope)) {
+                    labels.put("session", session.uuid());
+                } else if ("task".equals(scope)) {
+                    labels.put("task-id", String.valueOf(task.id()));
+                } else {
+                    return fail(context, NMsg.ofC("Error: --scope must be project, session or task (got '%s')", scope));
+                }
+                NaruStmtResult denied = requireAccountingWrite(context, "cap");
+                if (denied != null) return denied;
+                NaruBudgetCap cap = new NaruBudgetCap(id, maxTokens, warnPercent, labels);
+                svc.setCap(cap);
+                context.outln(NMsg.ofC("cap set: %s  max-tokens=%d  warn=%d%%  scope=%s",
+                        id, maxTokens, warnPercent, scope));
+                return NaruStmtResult.ofSuccess(cap.toElement());
+            }
+            case "unset": {
+                if (!cmdLine.hasNext()) {
+                    return fail(context, NMsg.ofC("%s", "Error: cap unset needs an id"));
+                }
+                String id = cmdLine.next().get().image();
+                NaruStmtResult denied = requireAccountingWrite(context, "cap");
+                if (denied != null) return denied;
+                NaruBudgetCap removed = svc.unsetCap(id);
+                context.outln(removed == null ? "no cap with id '" + id + "'" : "cap removed: " + id);
+                return NaruStmtResult.ofSuccess(removed == null ? NElement.ofNull() : removed.toElement());
+            }
+            default:
+                return fail(context, NMsg.ofC("Error: unknown cap command '%s' (expected list|set|unset)", sub));
+        }
     }
 
     // ── /budget label ... ──────────────────────────────────────────────────────
@@ -426,6 +563,14 @@ public class NaruBudgetDirective extends NaruDirectiveBase {
                     total.unpricedCalls() > 0 ? "   (" + total.unpricedCalls() + " calls unpriced)" : ""));
             for (Map.Entry<String, String> e : unpricedNotices(txs, svc.priceTable()).entrySet()) {
                 log(task, context, NMsg.ofC("unpriced: %s (%s)", e.getKey(), e.getValue()));
+            }
+        }
+
+        if (task != null) {
+            for (NaruBudgetCapStatus st : svc.capStatuses(task)) {
+                String state = st.exceeded() ? "EXCEEDED" : (st.warning() ? "warning" : "ok");
+                log(task, context, NMsg.ofC("cap %s  %d / %d tokens  remaining %d  (%s)",
+                        st.cap().id(), st.usedTokens(), st.limitTokens(), st.remainingTokens(), state));
             }
         }
 

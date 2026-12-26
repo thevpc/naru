@@ -127,6 +127,8 @@ public class NaruPlanModeToolGateTest {
             "plan_create", "plan_get", "plan_update",
             // a clarifying question to the user: no file, process or network effect
             "ask_user",
+            // durable research notes / retrieval (memory store only, no repo or process mutation)
+            "memory_add", "memory_search",
             // read-only research / navigation
             "delegate_to_model", "model_list", "web_search", "web_fetch", "routine_list_lines",
             // tag listing/revocation is a permission edit, not a repo write

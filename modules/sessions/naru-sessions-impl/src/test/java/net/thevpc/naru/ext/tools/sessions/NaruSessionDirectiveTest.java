@@ -187,6 +187,17 @@ public class NaruSessionDirectiveTest {
     }
 
     @Test
+    public void verifyReportsCleanSavedSession() {
+        session.save();
+        NaruStmtResult clean = call("verify");
+        assertEquals(0, clean.exitCode(), () -> "verify must pass on a healthy session: " + clean.errorValue());
+        assertTrue(clean.successValue().asObject().get().getBooleanValue("clean").orElse(false),
+                "verify returns the structured report: " + clean.successValue());
+        NaruStmtResult again = call("verify --repair");
+        assertEquals(0, again.exitCode());
+    }
+
+    @Test
     public void loadAndDeleteCompleteTheirSessionArgument() {
         session.save();
 

@@ -277,4 +277,13 @@ public final class TranscriptBlock {
     public boolean htmlIsCurrent() {
         return closed && html != null && htmlLength == text.length();
     }
+
+    /**
+     * True when the cached html was rendered from exactly the text the block holds now. Unlike
+     * {@link #htmlIsCurrent()} this may be true while a streaming block is still open: the pane
+     * then paints the Markdown snapshot instead of falling back to plain text.
+     */
+    public boolean htmlCoversText() {
+        return html != null && htmlLength == text.length();
+    }
 }

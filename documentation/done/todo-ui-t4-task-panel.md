@@ -34,3 +34,4 @@ task scope, but it was buried two tabs deep instead of being a visible panel bes
 | --- | --- |
 | `mvn -o -B -ntp -pl app/naru-desktop -Dtest=TaskMonitorTest,InputPaneLayoutTest test` | **9 tests, all green** |
 | `mvn -o -B -ntp -pl app/naru-desktop test` | **356 tests, 0 failures, 0 errors** |
+| `mvn -o -B -ntp install` (full reactor, offline) | **BUILD SUCCESS** |

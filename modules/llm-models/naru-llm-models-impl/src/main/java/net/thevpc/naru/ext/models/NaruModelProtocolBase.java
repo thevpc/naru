@@ -523,6 +523,23 @@ public class NaruModelProtocolBase implements NaruModelProtocol {
      *
      * @param parser consumes events in order and assembles the response
      */
+    /**
+     * The path a streaming call posts to. Most wires use the same endpoint as a
+     * batch call; a protocol whose stream has its own action or response mode
+     * overrides this.
+     */
+    protected String streamChatPath(NaruModelContext context, Map<String, NElement> env) {
+        return chatPath(context, env);
+    }
+
+    /**
+     * Request preparation for a streaming call. Defaults to the batch hook so
+     * authentication headers and the like are not repeated by every protocol.
+     */
+    protected void prepareStreamRequest(NHttpRequest request, NElement body, NaruModelContext context) {
+        prepareRequest(request, body, context);
+    }
+
     protected NaruResponse streamChat(NaruModelRequest mrequest, NaruModelContext context,
                                       NaruStreamResponseParser parser) {
         Map<String, NElement> env = mrequest.env();
@@ -546,14 +563,14 @@ public class NaruModelProtocolBase implements NaruModelProtocol {
         NHttpClient http = NHttpClient.of()
                 .connectTimeout(connectTimeout(context, env))
                 .baseUri(url(context, env));
-        NHttpRequest request = http.POST(chatPath(context, env))
+        NHttpRequest request = http.POST(streamChatPath(context, env))
                 .timeout(readTimeout(context, env))
                 // Without this some servers buffer the whole event stream before
                 // flushing, and "streaming" degrades into a slow batch call.
                 .header("Accept", "text/event-stream")
                 .header("Cache-Control", "no-cache");
         armRequestBody(request, jsonBody);
-        prepareRequest(request, body, context);
+        prepareStreamRequest(request, body, context);
 
         int maxRetries = maxRetries(context, env);
         NDuration baseDelay = retryPeriod(context, env);

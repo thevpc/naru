@@ -17,6 +17,7 @@
         <nuts.gui>true</nuts.gui>
         <nuts.genericName>NARU Desktop - Nuts AI Reasoning Unit</nuts.genericName>
         <nuts.categories>/AI/Development/IDE</nuts.categories>
+        <naru.test.userHome>${project.build.directory}/test-user-home</naru.test.userHome>
     </properties>
 
     <dependencies>
@@ -74,6 +75,16 @@
                     <debug>true</debug>
                     <source>${maven.compiler.source}</source>
                     <target>${maven.compiler.target}</target>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <systemPropertyVariables>
+                        <naru.userHome>${naru.test.userHome}</naru.userHome>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
             <plugin>

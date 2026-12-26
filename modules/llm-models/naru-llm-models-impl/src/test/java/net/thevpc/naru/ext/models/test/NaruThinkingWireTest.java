@@ -2,7 +2,9 @@ package net.thevpc.naru.ext.models.test;
 
 import net.thevpc.naru.api.model.*;
 import net.thevpc.naru.ext.models.anthropic.NaruAnthropicRequestSerializer;
+import net.thevpc.naru.ext.models.anthropic.NaruAnthropicStreamParser;
 import net.thevpc.naru.ext.models.gemini.NaruGeminiNativeRequestSerializer;
+import net.thevpc.naru.ext.models.gemini.NaruGeminiNativeStreamParser;
 import net.thevpc.naru.ext.models.ollama.NaruModelProtocolOllamaNative;
 import net.thevpc.naru.ext.models.ollama.NaruOllamaNativeRequestSerializer;
 import net.thevpc.naru.ext.models.openai.NaruOpenAiRequestSerializer;
@@ -300,6 +302,53 @@ class NaruThinkingWireTest {
     }
 
     @Test
+    void kimiK26ReplaysReasoningContentAndKeepsThinkingButK25DoesNotSendKeep() {
+        NaruMessage assistant = NaruMessage.assistant("answer").setThinking("the reasoning");
+        NaruModelRequest baseRequest = new NaruModelRequest(
+                List.of(NaruMessage.user("hi"), assistant), List.of(), new HashMap<>());
+        NaruThinkingResolution enabled = NaruThinkingResolver.resolve(
+                NaruThinkingSetting.rank(NaruThinkingRank.HIGH), toggle(), NaruThinkingPolicy.LENIENT);
+        NaruModelRequest request = baseRequest.withThinkingResolution(enabled);
+        NObjectElement k26 = new NaruOpenAiRequestSerializer(
+                NaruKimiThinkingWire.INSTANCE, true)
+                .serialize(request, new NaruModelConfig("kimi", "kimi-k2.6"),
+                        NaruModelContext.standalone(), false).asObject().get();
+        NObjectElement second = k26.getArray("messages").get().children().get(1).asObject().get();
+        assertEquals("the reasoning", second.getStringValue("reasoning_content").orElse(null));
+        assertEquals("all", k26.getObject("thinking").get().getStringValue("keep").orElse(null));
+        assertEquals("enabled", k26.getObject("thinking").get().getStringValue("type").orElse(null));
+
+        NObjectElement k25 = new NaruOpenAiRequestSerializer(
+                NaruKimiThinkingWire.INSTANCE, true)
+                .serialize(request, new NaruModelConfig("kimi", "kimi-k2.5"),
+                        NaruModelContext.standalone(), false).asObject().get();
+        assertFalse(k25.getObject("thinking").get().get("keep").isPresent(),
+                "K2.5 does not support thinking.keep");
+    }
+
+    @Test
+    void defaultThinkingWritesNoProviderField() {
+        NaruThinkingResolution def = NaruThinkingResolver.resolve(
+                NaruThinkingSetting.DEFAULT, toggle(), NaruThinkingPolicy.LENIENT);
+        NaruModelRequest request = new NaruModelRequest(
+                List.of(NaruMessage.user("hi")), List.of(), new HashMap<>()).withThinkingResolution(def);
+        for (NaruModelConfig model : List.of(
+                new NaruModelConfig("kimi", "kimi-k2.6"),
+                new NaruModelConfig("deepseek", "deepseek-v4-pro"),
+                new NaruModelConfig("nvidia", "qwen/qwen4-35b-a3b"))) {
+            for (net.thevpc.naru.ext.models.thinking.NaruThinkingWire wire : List.of(
+                    NaruKimiThinkingWire.INSTANCE, NaruDeepSeekThinkingWire.INSTANCE,
+                    NaruChatTemplateEnableThinkingWire.INSTANCE,
+                    NaruChatTemplateThinkingWire.INSTANCE)) {
+                NObjectElement body = new NaruOpenAiRequestSerializer(wire)
+                        .serialize(request, model, NaruModelContext.standalone(), false).asObject().get();
+                assertFalse(body.get("thinking").isPresent(), model + " via " + wire);
+                assertFalse(body.get("chat_template_kwargs").isPresent(), model + " via " + wire);
+            }
+        }
+    }
+
+    @Test
     void genericOpenAiDoesNotInventReasoningContent() {
         NaruMessage assistant = NaruMessage.assistant("answer").setThinking("the reasoning");
         NaruModelRequest request = new NaruModelRequest(
@@ -319,6 +368,116 @@ class NaruThinkingWireTest {
                 "{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":40,"
                         + "\"total_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":30}}}"));
         assertEquals(30, parser.finish(false).getThinkingTokens());
+    }
+
+    @Test
+    void anthropicStreamingFinalUsageCarriesThinkingTokensAndCache() {
+        NaruAnthropicStreamParser parser = new NaruAnthropicStreamParser("anthropic", null,
+                new NaruModelConfig("anthropic", "claude"));
+        assertTrue(parser.onEvent("message_start",
+                "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,"
+                        + "\"output_tokens\":1,\"cache_creation_input_tokens\":2,"
+                        + "\"cache_read_input_tokens\":3}}}"));
+        assertTrue(parser.onEvent("content_block_start",
+                "{\"type\":\"content_block_start\",\"index\":0,"
+                        + "\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}"));
+        assertTrue(parser.onEvent("content_block_delta",
+                "{\"type\":\"content_block_delta\",\"index\":0,"
+                        + "\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"why\"}}"));
+        assertTrue(parser.onEvent("content_block_start",
+                "{\"type\":\"content_block_start\",\"index\":1,"
+                        + "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"));
+        assertTrue(parser.onEvent("content_block_delta",
+                "{\"type\":\"content_block_delta\",\"index\":1,"
+                        + "\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}"));
+        assertTrue(parser.onEvent("message_delta",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},"
+                        + "\"usage\":{\"output_tokens\":40,"
+                        + "\"output_tokens_details\":{\"thinking_tokens\":30}}}"));
+        assertFalse(parser.onEvent("message_stop", "{\"type\":\"message_stop\"}"));
+
+        NaruResponse response = parser.finish(false);
+        assertEquals(30, response.getThinkingTokens());
+        assertEquals(15, response.getPromptTokens(), "input includes cache write and cache read");
+        assertEquals(40, response.getEvalTokens());
+        assertEquals(55, response.getTotalTokens());
+        assertEquals(2, response.getCacheWriteTokens());
+        assertEquals(3, response.getCacheReadTokens());
+        assertEquals("hello", response.getMessage().getFilteredContent());
+        assertTrue(response.isDone());
+        assertFalse(response.getMessage().getThinkingSegments().isEmpty(),
+                "native thinking deltas are kept as reasoning");
+        assertEquals(30L, response.getMessage().getThinkingSegments().get(0).tokenCountOrZero(),
+                "the pipeline received the thinking count (once, before finish)");
+    }
+
+    @Test
+    void anthropicStreamingWithoutThinkingLeavesItUnset() {
+        NaruAnthropicStreamParser parser = new NaruAnthropicStreamParser("anthropic", null,
+                new NaruModelConfig("anthropic", "claude"));
+        assertTrue(parser.onEvent("message_start",
+                "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,"
+                        + "\"output_tokens\":1}}}"));
+        assertTrue(parser.onEvent("content_block_delta",
+                "{\"type\":\"content_block_delta\",\"index\":0,"
+                        + "\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}"));
+        assertTrue(parser.onEvent("message_delta",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},"
+                        + "\"usage\":{\"output_tokens\":4}}"));
+        NaruResponse response = parser.finish(false);
+        assertEquals(-1, response.getThinkingTokens());
+        assertEquals(10, response.getPromptTokens());
+        assertEquals(4, response.getEvalTokens());
+    }
+
+    @Test
+    void anthropicSerializerAddsStreamFlagOnlyWhenStreaming() {
+        NaruModelConfig model = new NaruModelConfig("anthropic", "claude");
+        NaruAnthropicRequestSerializer serializer = new NaruAnthropicRequestSerializer();
+        NObjectElement batch = serializer.serialize(msgRequest(NaruThinkingSetting.DEFAULT, toggle()), model,
+                NaruModelContext.standalone(), NaruCachePlanView.none(), false).asObject().get();
+        assertFalse(batch.get("stream").isPresent(), "batch body stays unchanged");
+        NObjectElement streamed = serializer.serialize(msgRequest(NaruThinkingSetting.DEFAULT, toggle()), model,
+                NaruModelContext.standalone(), NaruCachePlanView.none(), true).asObject().get();
+        assertEquals(Boolean.TRUE, streamed.getBooleanValue("stream").orElse(null));
+    }
+
+    @Test
+    void geminiStreamingFinalUsageCarriesThinkingTokensAndCache() {
+        NaruGeminiNativeStreamParser parser = new NaruGeminiNativeStreamParser("gemini", null,
+                new NaruModelConfig("gemini", "gemini-2.5-pro"));
+        assertTrue(parser.onEvent("data",
+                "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hel\"}]}}]}"));
+        assertTrue(parser.onEvent("data",
+                "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"lo\"}]},"
+                        + "\"finishReason\":\"STOP\"}],\"usageMetadata\":{"
+                        + "\"promptTokenCount\":10,\"candidatesTokenCount\":20,"
+                        + "\"thoughtsTokenCount\":30,\"totalTokenCount\":60,"
+                        + "\"cachedContentTokenCount\":4}}"));
+        NaruResponse response = parser.finish(false);
+        assertEquals(30, response.getThinkingTokens());
+        assertEquals(10, response.getPromptTokens());
+        assertEquals(50, response.getEvalTokens(), "candidatesTokenCount excludes thoughts");
+        assertEquals(60, response.getTotalTokens());
+        assertEquals(4, response.getCacheReadTokens());
+        assertEquals(0, response.getCacheWriteTokens());
+        assertEquals("hello", response.getMessage().getFilteredContent());
+        assertTrue(response.isDone());
+    }
+
+    @Test
+    void geminiStreamingWithoutThinkingLeavesItUnset() {
+        NaruGeminiNativeStreamParser parser = new NaruGeminiNativeStreamParser("gemini", null,
+                new NaruModelConfig("gemini", "gemini-2.5-pro"));
+        assertTrue(parser.onEvent("data",
+                "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},"
+                        + "\"finishReason\":\"STOP\"}],\"usageMetadata\":{"
+                        + "\"promptTokenCount\":10,\"candidatesTokenCount\":4,"
+                        + "\"totalTokenCount\":14}}"));
+        NaruResponse response = parser.finish(false);
+        assertEquals(-1, response.getThinkingTokens());
+        assertEquals(10, response.getPromptTokens());
+        assertEquals(4, response.getEvalTokens());
     }
 
     @Test

@@ -267,6 +267,29 @@ class ModelProvidersPaneTest {
     // ── the writes ────────────────────────────────────────────────────────────
 
     @Test
+    void thePlusButtonStartsANewRegistrationAndSaveCreatesIt() throws Exception {
+        selectRow(0);
+        onEdt(() -> buttonByTip("Start a new registration").doClick());
+        Assertions.assertEquals("", onEdtReturn(() -> idField().getText()),
+                "starting a new registration clears the form id");
+        Assertions.assertEquals("", onEdtReturn(() -> pane.fieldText("provider")),
+                "and does not leave the previously selected endpoint's fields behind");
+        onEdt(() -> {
+            idField().setText("fresh");
+            setInput("provider", "ollama");
+            setInput("model", "qwen2.5-coder:7b");
+            button("✓").doClick();
+        });
+        Assertions.assertEquals(1, gateway.writes.size(), gateway.writes.toString());
+        String write = gateway.writes.get(0);
+        Assertions.assertTrue(write.startsWith("save project create fresh "),
+                "a new id with changed fields is a create, not an update: " + write);
+        Assertions.assertTrue(write.contains("provider=ollama"), write);
+        Assertions.assertTrue(write.contains("model=qwen2.5-coder:7b"), write);
+        Assertions.assertNotNull(gateway.store("fresh"), "the new registration is in the store");
+    }
+
+    @Test
     void oneClickProducesExactlyOneSaveNamingTheChosenScope() throws Exception {
         selectRow(0);
         onEdt(() -> {
@@ -440,7 +463,7 @@ class ModelProvidersPaneTest {
     void hidingAProviderIsAWindowSettingAndNeverAWriteToTheStore() throws Exception {
         onEdt(() -> {
             fieldNamed("A provider name").setText("mistral");
-            button("＋").doClick();
+            buttonByTip("Hide this provider").doClick();
         });
         Assertions.assertEquals(List.of(), gateway.writes,
                 "hiding what I see must not touch what the project is allowed to run");
@@ -519,6 +542,11 @@ class ModelProvidersPaneTest {
 
     private JButton button(String glyph) {
         return first(pane, JButton.class, b -> glyph.equals(b.getText()));
+    }
+
+    private JButton buttonByTip(String tipFragment) {
+        return first(pane, JButton.class,
+                b -> String.valueOf(b.getToolTipText()).contains(tipFragment));
     }
 
     private static List<String> items(JComboBox<String> box) {
