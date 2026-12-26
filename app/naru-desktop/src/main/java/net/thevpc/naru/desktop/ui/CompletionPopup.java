@@ -199,6 +199,10 @@ final class CompletionPopup {
         list.setFixedCellHeight(cellHeight());
         int rows = Math.min(candidates.size(), VISIBLE_ROWS);
         int height = rows * cellHeight() + 4;
+        // A window shorter than the list must not clip the card out of the layered pane: keep the
+        // card inside the pane and let the inner JScrollPane scroll the rows instead.
+        int availableHeight = Math.max(cellHeight() + 4, pane.getHeight() - 8);
+        height = Math.min(height, availableHeight);
         // wide enough for the longest candidate: a completion list the user has to scroll sideways
         // to read hides the row they were about to pick, and the rows are single-line by construction
         int widest = list.getPreferredSize().width + 24;

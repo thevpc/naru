@@ -4,9 +4,14 @@ import net.thevpc.nuts.Nuts;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.agent.NaruWorkspaceBuilder;
 import net.thevpc.naru.desktop.ui.Typefaces;
+import net.thevpc.naru.impl.cmdline.NaruCmdLineProcessor;
 import net.thevpc.nuts.app.NApp;
+import net.thevpc.nuts.app.NAppInstall;
 import net.thevpc.nuts.app.NAppRun;
+import net.thevpc.nuts.app.NAppUninstall;
+import net.thevpc.nuts.app.NAppUpdate;
 import net.thevpc.nuts.app.NApplication;
+import net.thevpc.nuts.cmdline.NCmdLine;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.swing.NSwingUtils;
 import com.formdev.flatlaf.FlatLaf;
@@ -14,6 +19,7 @@ import com.formdev.flatlaf.FlatLaf;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import java.awt.Insets;
+import java.io.IOException;
 import java.util.prefs.Preferences;
 
 /**
@@ -25,7 +31,8 @@ import java.util.prefs.Preferences;
  * project directory when it is created, while sharing the one extension registry and runtime.
  * <p>
  * Full packaging — {@code @NAppInstall} launchers, {@code -c/--console} escape, splash,
- * single-instance guard — is Phase 5. This is the smallest thing that runs the v1 UI.
+ * single-instance guard — is now implemented here: launcher hooks, the {@code -c/--console}
+ * escape, single-instance guard, startup splash, and persisted window geometry/maximized state.
  */
 @NApp
 public final class NaruDesktop {
@@ -33,8 +40,10 @@ public final class NaruDesktop {
     private static final String THEME_KEY = "lookAndFeelClass";
     private static final String FONT_SCALE_KEY = "desktop.fontScale";
     private static final String LAST_PROJECT_KEY = "desktop.lastProjectDirectory";
+    private static final String WINDOW_STATE_KEY = "desktop.windowState";
     private static java.awt.Font themeBaseFont;
     private static volatile NaruWorkspace workspace;
+    private static volatile SingleInstanceGuard instanceGuard;
 
     public NaruDesktop() {
     }
@@ -57,47 +66,118 @@ public final class NaruDesktop {
     }
 
     public static void main(String[] args) {
-        NSwingUtils.prepareUI(args);
+        // A console escape must work without a display: do not initialize Swing/AWT for it.
+        if (!DesktopArgs.isConsole(args)) {
+            NSwingUtils.prepareUI(args);
+        }
         NApplication.builder(args).run();
     }
 
     @NAppRun
     public void run() {
-        NSwingUtils.setSharedWorkspaceInstance();
         NApplication app = NApplication.of();
+        String[] rawArgs = app.cmdLine().toStringArray();
+        if (DesktopArgs.isConsole(rawArgs)) {
+            new NaruCmdLineProcessor(NCmdLine.of(DesktopArgs.consoleArgs(rawArgs))).run();
+            return;
+        }
+        SingleInstanceGuard guard;
+        try {
+            guard = SingleInstanceGuard.tryAcquire(SingleInstanceGuard.defaultLockFile());
+        } catch (IOException ex) {
+            System.err.println("NARU Desktop could not acquire its single-instance lock: " + ex.getMessage());
+            return;
+        }
+        if (guard == null) {
+            System.err.println("NARU Desktop is already running.");
+            return;
+        }
+        holdInstanceGuard(guard);
+        NSwingUtils.setSharedWorkspaceInstance();
         // the workspace must exist before prepareUI resolves anything through Nuts
         applyTheme(preferences().get(THEME_KEY, DEFAULT_THEME), false);
-        NPath project = parseProject(app.cmdLine().toStringArray());
-        String openSession = parseSession(app.cmdLine().toStringArray());
+        NPath project = DesktopArgs.project(rawArgs) == null ? null : NPath.of(DesktopArgs.project(rawArgs));
+        String openSession = DesktopArgs.session(rawArgs);
         SwingUtilities.invokeLater(() -> {
-            MainWindow w = new MainWindow();
-            w.setSize(1280, 800);
-            w.setLocationRelativeTo(null);
-            w.setVisible(true);
-            initializeFontScale(w);
-            String rememberedProject = preferences().get(LAST_PROJECT_KEY, null);
-            NPath startupProject = project != null ? project
-                    : rememberedProject == null || rememberedProject.isBlank()
-                    ? NPath.of(System.getProperty("user.dir", ".")).toAbsolute()
-                    : NPath.of(rememberedProject).toAbsolute();
-            // set before the catalog is listed: the reopen is a request about the listing that
-            // has not finished yet, not an action the window can take afterwards
-            w.openSessionWhenCatalogLoads(openSession);
-            w.loadProjectCatalog(startupProject);
+            StartupSplash splash = StartupSplash.show();
+            // yield one event turn so the splash paints before the first frame is built
+            SwingUtilities.invokeLater(() -> {
+                try {
+                    MainWindow w = new MainWindow();
+                    w.applyWindowState(loadWindowState());
+                    w.setVisible(true);
+                    if (splash != null) {
+                        splash.close();
+                    }
+                    initializeFontScale(w);
+                    String rememberedProject = preferences().get(LAST_PROJECT_KEY, null);
+                    NPath startupProject = project != null ? project
+                            : rememberedProject == null || rememberedProject.isBlank()
+                            ? NPath.of(System.getProperty("user.dir", ".")).toAbsolute()
+                            : NPath.of(rememberedProject).toAbsolute();
+                    // set before the catalog is listed: the reopen is a request about the listing that
+                    // has not finished yet, not an action the window can take afterwards
+                    w.openSessionWhenCatalogLoads(openSession);
+                    w.loadProjectCatalog(startupProject);
+                } finally {
+                    if (splash != null) {
+                        splash.close();
+                    }
+                }
+            });
         });
     }
 
-    /**
-     * The session to reopen at startup, from {@code --session <uuid>} / {@code -s <uuid>}, or null.
-     * The same flag the cmdline REPL takes, so one saved conversation can be picked up in either host.
-     */
-    private static String parseSession(String[] args) {
-        for (int i = 0; i < args.length; i++) {
-            if (("--session".equals(args[i]) || "-s".equals(args[i])) && i + 1 < args.length) {
-                return args[i + 1];
+    private static void holdInstanceGuard(SingleInstanceGuard guard) {
+        instanceGuard = guard;
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            SingleInstanceGuard current = instanceGuard;
+            if (current != null) {
+                current.close();
             }
+        }, "naru-desktop-instance-guard"));
+    }
+
+    /** Release the single-instance lock early (used by lifecycle tests/shutdown paths). */
+    public static void releaseInstanceGuard() {
+        SingleInstanceGuard current = instanceGuard;
+        if (current != null) {
+            current.close();
         }
-        return null;
+    }
+
+    /**
+     * Nuts application install hook: writes the desktop launcher and freedesktop entry.
+     * Public and no-argument because the Nuts application runtime invokes annotated methods
+     * reflectively and requires that shape.
+     */
+    @NAppInstall
+    public void install() {
+        try {
+            DesktopLauncher.installCurrent();
+        } catch (IOException ex) {
+            System.err.println("NARU Desktop launcher install failed: " + ex.getMessage());
+        }
+    }
+
+    @NAppUpdate
+    public void update() {
+        install();
+    }
+
+    @NAppUninstall
+    public void uninstall() {
+        DesktopLauncher.uninstallCurrent();
+    }
+
+    public static WindowState loadWindowState() {
+        return WindowState.decode(preferences().get(WINDOW_STATE_KEY, ""));
+    }
+
+    public static void saveWindowState(WindowState state) {
+        if (state != null) {
+            preferences().put(WINDOW_STATE_KEY, state.encode());
+        }
     }
 
     public static void rememberProject(NPath project) {
@@ -259,12 +339,4 @@ public final class NaruDesktop {
             for (java.awt.Component child : p.getComponents()) syncFontScaleControl(child, percent);
     }
 
-    private static NPath parseProject(String[] args) {
-        for (int i = 0; i < args.length; i++) {
-            if (("--project".equals(args[i]) || "-d".equals(args[i])) && i + 1 < args.length) {
-                return NPath.of(args[i + 1]).toAbsolute();
-            }
-        }
-        return null;
-    }
 }

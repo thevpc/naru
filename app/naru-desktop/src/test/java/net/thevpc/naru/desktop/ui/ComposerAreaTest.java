@@ -378,6 +378,40 @@ class ComposerAreaTest {
         }
     }
 
+    @Test
+    @Order(11)
+    void theListFitsInsideAWindowShorterThanItsRowsInsteadOfBeingClipped() throws Exception {
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(),
+                "window geometry needs a graphics environment");
+        List<Candidate> many = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            many.add(new Candidate("/short" + i, "candidate " + i, Kind.DIRECTIVE));
+        }
+        Result r = new Result(many, "/short", 0, 6, false);
+        ComposerArea area = new ComposerArea((line, caret) -> r);
+        JFrame tiny = new JFrame("naru composer in a very short window");
+        try {
+            onEdt(() -> {
+                tiny.setLayout(new java.awt.BorderLayout());
+                tiny.setSize(520, 150);
+                tiny.getContentPane().add(new JScrollPane(area), java.awt.BorderLayout.SOUTH);
+                tiny.setVisible(true);
+                area.setText("/short");
+                area.setCaretPosition(6);
+            });
+            onEdt(area::requestCompletion);
+            assertTrue(onEdtReturn(area::isCompletionVisible), "the list opened");
+            java.awt.Rectangle b = onEdtReturn(area::completionBounds);
+            int paneHeight = onEdtReturn(() -> tiny.getRootPane().getLayeredPane().getHeight());
+            assertNotNull(b);
+            assertTrue(b.y >= 0 && b.y + b.height <= paneHeight,
+                    "the card was clipped by the layered pane: " + b + " in height " + paneHeight);
+            assertNotNull(candidateList(area), "the rows are still rendered inside the scroll pane");
+        } finally {
+            onEdt(tiny::dispose);
+        }
+    }
+
     /**
      * The mouse path, which no keyboard harness can see. {@code BasicListUI} calls
      * {@code SwingUtilities2.adjustFocus(list)} on mouse press, and its condition is

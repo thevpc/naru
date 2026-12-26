@@ -92,12 +92,14 @@ public final class MainWindow extends JFrame {
     /** How wide a band along the window edge grabs a resize drag. */
     private static final int EDGE = 6;
     /** The smallest window the layout can be dragged to: below this the panes have nothing left to show. */
-    private static final int MIN_WIDTH = 720;
-    private static final int MIN_HEIGHT = 480;
+    private static final int MIN_WIDTH = WindowState.MIN_WIDTH;
+    private static final int MIN_HEIGHT = WindowState.MIN_HEIGHT;
 
 
     private final JPanel center = new JPanel(new BorderLayout());
     private DefaultListModel<SessionEntry> sessionRows = new DefaultListModel<>();
+    /** The welcome card's generic create button, shown only while the rail has no group plus. */
+    private JButton welcomeNewSession;
     private final JList<SessionEntry> sessionList = new JList<>(sessionRows) {
         /**
          * A {@code JList} owns one tooltip for the whole widget, so a row's own words never
@@ -294,6 +296,8 @@ public final class MainWindow extends JFrame {
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent e) {
+                // remember the normal bounds and maximized flag before the frame is disposed
+                NaruDesktop.saveWindowState(windowState());
                 // The window goes away first: the teardown below can take a while (a save stops
                 // the world, a toolset close may kill a server process) and it used to run right
                 // here on the EDT — the app froze on close and never reached the exit below.
@@ -866,6 +870,64 @@ public final class MainWindow extends JFrame {
                 }
             }
         }.execute();
+    }
+
+    /**
+     * Restore persisted normal bounds/maximized state, fitted to the current screen's available
+     * work area. A missing or corrupt state opens the centered default window.
+     */
+    public void applyWindowState(WindowState state) {
+        java.awt.Rectangle area = workAreaFor(state);
+        WindowState fitted = state == null ? WindowState.defaultFor(area) : state.fit(area);
+        if (fitted.maximized()) {
+            restoredBounds = fitted.bounds();
+            maximized = true;
+            setBounds(area);
+        } else {
+            restoredBounds = null;
+            maximized = false;
+            setBounds(fitted.bounds());
+        }
+    }
+
+    /**
+     * The work area of the screen the saved window belonged to, if it still exists; otherwise the
+     * current screen. Without this an unshown frame only knows the primary screen and a window
+     * saved on a secondary monitor would be pulled back to the primary one on every restart.
+     */
+    private java.awt.Rectangle workAreaFor(WindowState state) {
+        if (state != null && !java.awt.GraphicsEnvironment.isHeadless()) {
+            try {
+                java.awt.Rectangle wanted = state.bounds();
+                for (java.awt.GraphicsDevice device
+                        : java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+                    java.awt.GraphicsConfiguration gc = device.getDefaultConfiguration();
+                    if (gc == null || !gc.getBounds().intersects(wanted)) {
+                        continue;
+                    }
+                    java.awt.Rectangle bounds = gc.getBounds();
+                    java.awt.Insets insets = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(gc);
+                    bounds.x += insets.left;
+                    bounds.y += insets.top;
+                    bounds.width = Math.max(1, bounds.width - insets.left - insets.right);
+                    bounds.height = Math.max(1, bounds.height - insets.top - insets.bottom);
+                    return bounds;
+                }
+            } catch (RuntimeException ignored) {
+                // fall back to the frame's current screen work area
+            }
+        }
+        return screenWorkArea();
+    }
+
+    /** Current state to persist: normal bounds plus whether the window is maximized. */
+    public WindowState windowState() {
+        java.awt.Rectangle normal = maximized && restoredBounds != null ? restoredBounds : getBounds();
+        if (normal == null || normal.width < MIN_WIDTH || normal.height < MIN_HEIGHT) {
+            WindowState fallback = WindowState.defaultFor(screenWorkArea());
+            normal = fallback.bounds();
+        }
+        return new WindowState(normal.x, normal.y, normal.width, normal.height, maximized);
     }
 
     /**
@@ -1727,6 +1789,11 @@ public final class MainWindow extends JFrame {
         settings.putClientProperty("JButton.buttonType", "roundRect");
         settings.addActionListener(e -> showSettings());
 
+        // When the rail already has group rows, each carries a plus that starts a session in
+        // exactly the group clicked; a second generic New Session button here would be a door
+        // that cannot say where the session goes. A bare workspace keeps this as its only door.
+        welcomeNewSession = create;
+        create.setVisible(!hasGroupNewSessionDoor());
         actions.add(create);
         actions.add(settings);
 
@@ -1753,6 +1820,23 @@ public final class MainWindow extends JFrame {
         center.add(railAndWelcome, BorderLayout.CENTER);
         center.revalidate();
         center.repaint();
+    }
+
+    /** Whether the current rail has a group-row plus that can start a session in that group. */
+    private boolean hasGroupNewSessionDoor() {
+        for (int i = 0; i < sessionRows.size(); i++) {
+            SessionEntry entry = sessionRows.get(i);
+            if (entry != null && entry.isGroup() && !entry.header.unknown()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void refreshWelcomeNewSessionDoor() {
+        if (welcomeNewSession != null) {
+            welcomeNewSession.setVisible(!hasGroupNewSessionDoor());
+        }
     }
 
     /** Close whatever is open and bind a fresh session to {@code dir}. */
@@ -1918,6 +2002,7 @@ public final class MainWindow extends JFrame {
             int index = replacement.indexOf(keep);
             if (index >= 0) sessionList.setSelectedIndex(index);
         }
+        refreshWelcomeNewSessionDoor();
     }
 
     // ── project grouping ─────────────────────────────────────────────────────────

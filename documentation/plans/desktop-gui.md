@@ -184,7 +184,7 @@ Model picker (`NaruRegistry`, `NaruModelFilter`, `session.listedModels()` for `/
 
 ### Phase 5: packaging and lifecycle
 
-ndb-style dispatch, `-c/--console` escape, `@NAppInstall/@NAppUpdate/@NAppUninstall` launchers, `prepareUI(args)` HiDPI, splash, single-instance guard, window-state persistence.
+**Landed (2026-12-26).** `@NAppInstall/@NAppUpdate/@NAppUninstall` hooks install/update/remove the Linux launcher and desktop entry; `-c/--console` runs the console processor in-process without initializing Swing; an advisory file lock enforces single-instance startup; `WindowState` persists/fits/clamps normal bounds and maximized state on the saved monitor; and the startup splash appears for the first frame build. Details: [`documentation/done/desktop-packaging-and-lifecycle.md`](../done/desktop-packaging-and-lifecycle.md).
 
 ### Phase 6: parity and `TurnApiHost`
 

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.SwingUtilities;
+import java.awt.Component;
 import java.awt.GraphicsEnvironment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -91,6 +92,21 @@ class PermissionsPaneTest {
                 assertTrue(pane.getComponentCount() >= 3,
                         "a toolbar, the rule list with its detail, and the note line");
                 assertEquals("deny-agent-write", session.permissions().rows().get(0).id());
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                javax.swing.JList<?> list = listOf(pane);
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                javax.swing.ListCellRenderer<Object> renderer =
+                        (javax.swing.ListCellRenderer) list.getCellRenderer();
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                Component cell = renderer.getListCellRendererComponent((javax.swing.JList) list,
+                        session.permissions().rows().get(0), 0, false, false);
+                java.util.List<String> lines = new java.util.ArrayList<>();
+                collectLabels(cell, lines);
+                assertTrue(lines.stream().anyMatch(s -> s.contains("deny-agent-write")
+                                && s.contains("DENY") && s.contains("[perm:project]")),
+                        "the row head carries identity, effect and source: " + lines);
+                assertTrue(lines.stream().anyMatch(s -> s.contains("src/**") && s.contains("write")),
+                        "the row detail carries words and patterns so they are not cut off: " + lines);
 
                 assertTrue(pane.selectRule("devs-write"), "an existing id is selectable");
                 assertFalse(pane.selectRule("no-such-rule"), "a stale denial card must not fake a selection");
@@ -134,15 +150,30 @@ class PermissionsPaneTest {
         return found[0] == null ? "" : found[0].getText();
     }
 
-    /** The id the list currently holds, reached through the component tree rather than a getter. */
-    private static String selectedId(PermissionsPane pane) {
+    private static javax.swing.JList<?> listOf(PermissionsPane pane) {
         javax.swing.JList<?>[] found = new javax.swing.JList<?>[1];
         walk(pane, c -> {
             if (found[0] == null && c instanceof javax.swing.JList<?> l) {
                 found[0] = l;
             }
         });
-        javax.swing.JList<?> list = found[0];
+        return found[0];
+    }
+
+    private static void collectLabels(java.awt.Component c, java.util.List<String> out) {
+        if (c instanceof javax.swing.JLabel l && l.getText() != null) {
+            out.add(l.getText());
+        }
+        if (c instanceof java.awt.Container inner) {
+            for (java.awt.Component x : inner.getComponents()) {
+                collectLabels(x, out);
+            }
+        }
+    }
+
+    /** The id the list currently holds, reached through the component tree rather than a getter. */
+    private static String selectedId(PermissionsPane pane) {
+        javax.swing.JList<?> list = listOf(pane);
         Object v = list == null ? null : list.getSelectedValue();
         return v instanceof PermissionsModel.Row r ? r.id() : null;
     }

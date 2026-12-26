@@ -131,6 +131,34 @@ public final class PermissionsText {
         return sb.toString();
     }
 
+    /** First row line in the narrow permissions list: rule identity, effect, and source. */
+    public static String rowHead(NaruPermissionRule r) {
+        String id = r.id() == null || r.id().isBlank() ? "(unnamed)" : r.id();
+        StringBuilder sb = new StringBuilder(id);
+        sb.append("  ·  ").append(r.effect() == null ? "?" : r.effect().name());
+        if (!r.enabled()) {
+            sb.append(" (off)");
+        }
+        if (r.source() != null && !r.source().isBlank()) {
+            sb.append("  [").append(r.source()).append(']');
+        }
+        return sb.toString();
+    }
+
+    /** Second row line: actor, actions, resource type, patterns and subjects. */
+    public static String rowDetail(NaruPermissionRule r) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(kind(r));
+        sb.append(' ').append(actions(r));
+        sb.append(' ').append(r.resourceType() == null ? "*" : r.resourceType().id());
+        sb.append(' ').append(patterns(r));
+        String subjects = subjects(r);
+        if (!subjects.isEmpty()) {
+            sb.append(" for ").append(subjects);
+        }
+        return sb.toString();
+    }
+
     private static String kind(NaruPermissionRule r) {
         return r.actorKind() == null ? "anyone" : r.actorKind().name().toLowerCase();
     }

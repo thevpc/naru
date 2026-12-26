@@ -791,9 +791,9 @@ head of the sidebar, so the glyph and the hue came from the folder the form was 
   what the gate run shows (`Imported` first, `Backend` last). Either the sidebar re-sorts by name or
   the tree query asks for another sort; both are one line, neither is obviously right, so it is his
   call.
-- **The welcome card still carries its own "＋ New Session"** beside the per-group chips on the rail.
-  With a plus on every group row, the second door is redundant for a workspace that has a group; it
-  stays the only door for a bare one.
+- ~~**The welcome card still carries its own "＋ New Session"** beside the per-group chips on the rail.~~
+  — closed: the card's generic button hides whenever a group row offers its own plus door; a bare
+  workspace keeps it as the only door.
 - **`core/naru-impl` is red at HEAD again**: `NaruTaskCompletionTest.cancelSettlesTheRunAsKilled:574`
   ("session stopped"), 238 tests / 1 failure, reproduced in a clean worktree at `a4d7f6f` with no
   desktop changes. It is the committed scheduler work, it is the owner's area, and a fix that reads the
@@ -801,10 +801,9 @@ head of the sidebar, so the glyph and the hue came from the folder the form was 
   asserts.
 - ~~**Task rail: is interactive-only the v1 default?**~~ — closed by the owner's ruling: parked tasks
   always show. See "The composer" above for the measurement and `TaskPane.current()` for the rule.
-- **The completion card is clipped, not scrolled, when the window is shorter than the list.** Ten rows
-  is 204 px; a window dragged below that height cuts the rows instead of offering a scrollbar. The
-  trade was deliberate (a scrollbar inside a layered-pane card competes with the composer for keys), but
-  it is untested at that size.
+- ~~**The completion card is clipped, not scrolled, when the window is shorter than the list.**~~
+  — closed: the card height is capped to the layered pane and its inner scroll pane scrolls the
+  remaining rows.
 - **Composer colour: four things left as choices, not defects.** (a) A half-typed command (`/fil`) is
   red until it becomes a real one, because that is exactly what the terminal does with it — if the owner
   reads it as noisy, the fix is a dimmed "in progress" role, which is an engine change, not a hue.
@@ -817,11 +816,11 @@ head of the sidebar, so the glyph and the hue came from the folder the form was 
 - **The routine editor now word-wraps.** It went through the shared factory, so a long routine line
   folds rather than scrolling sideways. Right for reading, untested for editing; if it annoys anyone
   writing routines, that pane wants `setLineWrap(false)` rather than a different widget.
-- **The "Conversation" tab is empty until a task row is clicked.** `MainWindow` sets its
-  `TranscriptPane` filter to `-1` at activation, which matches nothing; the rail's selection callback is
-  what fills it. A first-run user who never clicks the rail sees no answer pane.
-- `MainWindow.openPermissions` / `selectedPermissionRule` are still stubs, so the denial card's §6 jump
-  lands on the tab but cannot highlight the rule yet.
+- ~~**The "Conversation" tab is empty until a task row is clicked.**~~ — closed: `MainWindow`
+  initializes the transcript filter unfiltered, so a first-load page appears before rail selection.
+- ~~`MainWindow.openPermissions` / `selectedPermissionRule` are still stubs, so the denial card's §6
+  jump lands on the tab but cannot highlight the rule yet.~~ — closed: the real Permissions and
+  Approvals panes are wired, and the jump selects the rule/approval ticket.
 - **E1** typed tool-call lifecycle from `NaruToolCallStmt` — engine half and desktop half both
   landed above. Nothing outstanding.
 - ~~**D1** flip `BlockStyle.markdown` for `AGENT_RESPONSE`~~ — closed: landed in `## §6/§7 re-landed`
@@ -837,14 +836,13 @@ head of the sidebar, so the glyph and the hue came from the folder the form was 
   provider — including an HTTPS call to OpenRouter — for each hinted task. The desktop now avoids it
   on the EDT; the terminal's `/task` view walks the same path, and any host that shows a task list at
   any refresh rate inherits it.
-- Transcript wrapping: a long untruncated tool result still sets the list's preferred width, so the
-  panel scrolls sideways. The split now clamps the divider and the tab panel is reachable, but the
-  horizontal bar is the symptom of cells that do not wrap — the same work as D1's renderer pass.
-- Permissions rule rows are cut at the pane's 380-pixel floor; a two-line row (id + patterns) would
-  read better than a horizontal scroll.
+- ~~Transcript wrapping: a long untruncated tool result still sets the list's preferred width, so the
+  panel scrolls sideways.~~ — closed: the card column tracks the viewport width and rich/text rows
+  wrap at the panel edge.
+- ~~Permissions rule rows are cut at the pane's 380-pixel floor~~ — closed: each row now has two
+  lines (id/effect/source then actor/actions/type/patterns).
 - ~~`core/naru-impl` is red at HEAD~~ — closed: the owner ruled explicit-model-only permanent, the
   nine tests were adapted (`0319e8c`), and the module runs **238 / 0 failures / 0 errors** in a clean
   worktree at `3af2095`. See the section above.
-- **Model picker: pull from Phase 4 into Phase 2?** With the fallback gone, a fresh desktop project
-  with no selected model opens on the engine's "No model is selected" turn. The path exists today
-  (type `/model use <key>`), but there is no button.
+- ~~**Model picker: pull from Phase 4 into Phase 2?**~~ — closed: the composer's model picker and
+  Settings → Models & providers provide the GUI paths.

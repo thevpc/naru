@@ -14,7 +14,6 @@ import net.thevpc.nuts.io.NPath;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultComboBoxModel;
-import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -27,6 +26,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
+import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
 import java.awt.BorderLayout;
@@ -350,24 +350,48 @@ public final class PermissionsPane extends JPanel implements PermissionsModel.Li
                 ? PermissionsModel.SOURCE_PROJECT : PermissionsModel.SOURCE_SESSION;
     }
 
-    private static final class RowRenderer extends DefaultListCellRenderer {
+    /**
+     * Two compact lines instead of one long one: the rail floor is about 380 pixels, and a single
+     * line carrying id, effect, source, actor, actions, type and patterns was cut off on the right
+     * for every real rule. The engine still owns the vocabulary; {@link PermissionsText} owns this
+     * display split.
+     */
+    private static final class RowRenderer extends JPanel implements ListCellRenderer<PermissionsModel.Row> {
+        private final javax.swing.JLabel head = new javax.swing.JLabel();
+        private final javax.swing.JLabel detail = new javax.swing.JLabel();
+
+        RowRenderer() {
+            super();
+            setLayout(new javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS));
+            setOpaque(true);
+            setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
+            UiFonts.applyMono(head, UiFonts.BODY, Font.BOLD);
+            UiFonts.applyMono(detail, UiFonts.CAPTION, Font.PLAIN);
+            head.setAlignmentX(Component.LEFT_ALIGNMENT);
+            detail.setAlignmentX(Component.LEFT_ALIGNMENT);
+            add(head);
+            add(detail);
+        }
+
         @Override
-        public Component getListCellRendererComponent(JList<?> l, Object value, int index,
+        public Component getListCellRendererComponent(JList<? extends PermissionsModel.Row> l,
+                                                      PermissionsModel.Row r, int index,
                                                       boolean selected, boolean focus) {
-            PermissionsModel.Row r = (PermissionsModel.Row) value;
-            JLabel label = (JLabel) super.getListCellRendererComponent(l,
-                    (index + 1) + ". " + PermissionsText.describe(r.rule()), index, selected, focus);
-            UiFonts.applyMono(label, UiFonts.BODY, Font.PLAIN);
-            label.setBorder(BorderFactory.createEmptyBorder(1, 6, 1, 6));
-            if (!selected) {
-                Color base = r.rule().effect() == NaruAccessEffect.DENY
-                        ? new Color(190, 80, 70) : new Color(60, 140, 90);
-                label.setForeground(dark(l) ? lighten(base) : base);
-                if (!r.rule().enabled()) {
-                    label.setForeground(dark(l) ? Color.LIGHT_GRAY : Color.GRAY);
-                }
+            head.setText((index + 1) + ". " + PermissionsText.rowHead(r.rule()));
+            detail.setText(PermissionsText.rowDetail(r.rule()));
+            Color base = r.rule().effect() == NaruAccessEffect.DENY
+                    ? new Color(190, 80, 70) : new Color(60, 140, 90);
+            Color selectionFg = l.getSelectionForeground();
+            Color hue = selected ? selectionFg : (dark(l) ? lighten(base) : base);
+            Color normal = selected ? selectionFg : l.getForeground();
+            if (!r.rule().enabled() && !selected) {
+                hue = dark(l) ? Color.LIGHT_GRAY : Color.GRAY;
+                normal = hue;
             }
-            return label;
+            head.setForeground(hue);
+            detail.setForeground(normal);
+            setBackground(selected ? l.getSelectionBackground() : l.getBackground());
+            return this;
         }
 
         private boolean dark(JList<?> l) {

@@ -71,6 +71,21 @@ class PermissionsTextTest {
     }
 
     @Test
+    void theNarrowRowSplitsIdentityFromPatternsAndKeepsBothParts() {
+        NaruPermissionRule r = rule("deny-env");
+        String head = PermissionsText.rowHead(r);
+        String detail = PermissionsText.rowDetail(r);
+        assertTrue(head.contains("deny-env"), head);
+        assertTrue(head.contains("DENY"), head);
+        assertTrue(head.contains("[perm:project]"), head);
+        assertFalse(head.contains("**/.env"), "patterns belong on the detail line");
+        assertTrue(detail.contains("read"), detail);
+        assertTrue(detail.contains("file"), detail);
+        assertTrue(detail.contains("**/.env"), detail);
+        assertTrue(PermissionsText.rowHead(r.enabled(false)).contains("(off)"));
+    }
+
+    @Test
     void recognisesApprovalRequestsAndExtractsTicketId() {
         String text = "APPROVAL REQUIRED apr-12: agent:a1 may call tool run_shell (rule ask-shell)\n"
                 + "  ask an operator to run /approval approve apr-12 [--always] or /approval deny apr-12";
