@@ -360,12 +360,28 @@ public class NaruModelDirective extends NaruDirectiveBase {
      */
     private static void completeRegistrationOption(List<NArgCompleteCandidate> candidates, NaruSession session, String[] words, int wordIndex) {
         String current = currentWord(words, wordIndex);
+        List<NaruModelParamDeclaration> declarations = chosenDeclarations(session, words, wordIndex);
         int eq = current.indexOf('=');
         if (eq < 0) {
+            Set<String> offered = new HashSet<>();
             for (NaruRegistrationFields.Field<?> f : NaruRegistrationFields.fields()) {
+                offered.add(f.key().toLowerCase(Locale.ROOT));
                 String cand = "--" + f.key() + "=";
                 if (extendsWord(current, cand)) {
                     candidates.add(NArgCompleteCandidate.of(cand, "--" + f.key() + "=" + valueHint(f)));
+                }
+            }
+            for (NaruModelParamDeclaration d : declarations) {
+                if (d == null || !offered.add(d.key().toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                if (NaruRegistrationFields.find(d.key()) != null) {
+                    continue;
+                }
+                String cand = "--" + d.key() + "=";
+                if (extendsWord(current, cand)) {
+                    candidates.add(NArgCompleteCandidate.of(cand,
+                            "--" + d.key() + "=" + valueHint(d)));
                 }
             }
             return;
@@ -393,12 +409,44 @@ public class NaruModelDirective extends NaruDirectiveBase {
                 completeModelsValue(candidates, session, words, wordIndex, prefix, current);
                 break;
             default:
-                for (String v : NaruRegistrationFields.suggestedValues(
-                        NaruRegistrationFields.find(key))) {
-                    addValueCandidate(candidates, prefix, v, v, current);
+                NaruRegistrationFields.Field<?> field = NaruRegistrationFields.find(key);
+                if (field != null) {
+                    for (String v : NaruRegistrationFields.suggestedValues(field)) {
+                        addValueCandidate(candidates, prefix, v, v, current);
+                    }
+                } else {
+                    NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(declarations, key);
+                    if (d != null) {
+                        for (String v : d.suggestedValues()) {
+                            addValueCandidate(candidates, prefix, v, v, current);
+                        }
+                    }
                 }
                 break;
         }
+    }
+
+    /** The declarations of the provider selected in the line (or of the edited registration). */
+    private static List<NaruModelParamDeclaration> chosenDeclarations(NaruSession session, String[] words, int wordIndex) {
+        String chosen = providerChosen(words, wordIndex);
+        if (chosen == null && session != null) {
+            try {
+                for (int i = 2; i < wordIndex && i < words.length; i++) {
+                    String w = words[i];
+                    if (NBlankable.isBlank(w) || w.startsWith("-")) {
+                        continue;
+                    }
+                    Map<String, NaruModelRegistration> regs = session.registrations();
+                    NaruModelRegistration reg = regs == null ? null : regs.get(w);
+                    if (reg != null) {
+                        chosen = reg.endpointType();
+                    }
+                    break;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return NaruModelRegistrationRules.paramDeclarations(session, chosen);
     }
 
     /** The shape a parameter takes, shown after its name in the completion list. */
@@ -410,12 +458,28 @@ public class NaruModelDirective extends NaruDirectiveBase {
         if (field.isSecret()) {
             return "sk-…|$NAME";
         }
-        switch (field.kind()) {
+        return valueHint(field.kind());
+    }
+
+    private static String valueHint(NaruModelParamDeclaration declaration) {
+        if (!declaration.suggestedValues().isEmpty()) {
+            return String.join("|", declaration.suggestedValues());
+        }
+        if (declaration.isSecret()) {
+            return "sk-…|$NAME";
+        }
+        return valueHint(declaration.kind());
+    }
+
+    private static String valueHint(NaruRegistrationFields.Kind kind) {
+        switch (kind) {
             case INT:
             case FLOAT:
                 return "number";
             case TEXT_LIST:
                 return "a,b";
+            case BOOL:
+                return "true|false";
             default:
                 return "value";
         }

@@ -310,6 +310,29 @@ public final class NaruRegistrationFields {
         return out;
     }
 
+    /**
+     * The provider declaration naming {@code anyName}, matching canonical keys first and then
+     * aliases case-insensitively. The one lookup every host uses for provider-owned knobs.
+     */
+    public static NaruModelParamDeclaration findDeclaration(
+            List<NaruModelParamDeclaration> declarations, String anyName) {
+        if (declarations == null || declarations.isEmpty() || NBlankable.isBlank(anyName)) {
+            return null;
+        }
+        String n = anyName.trim();
+        for (NaruModelParamDeclaration d : declarations) {
+            if (d != null && d.key().equalsIgnoreCase(n)) {
+                return d;
+            }
+        }
+        for (NaruModelParamDeclaration d : declarations) {
+            if (d != null && d.matches(n)) {
+                return d;
+            }
+        }
+        return null;
+    }
+
     /** The values a parameter can sensibly take, when it has a closed set. */
     public static List<String> suggestedValues(Field<?> field) {
         if (field == null) {
@@ -339,7 +362,7 @@ public final class NaruRegistrationFields {
      * {@code "0.7"} is a float and {@code "true"} is a boolean rather than a rejected write.
      */
     @SuppressWarnings("unchecked")
-    private static <T> T parseValue(NElement e, Kind kind) {
+    public static <T> T parseValue(NElement e, Kind kind) {
         if (e == null || e.isNull()) {
             return null;
         }
@@ -436,7 +459,7 @@ public final class NaruRegistrationFields {
         return Collections.unmodifiableList(out);
     }
 
-    private static NElement renderValue(Object value, Kind kind) {
+    public static NElement renderValue(Object value, Kind kind) {
         if (value == null) {
             return null;
         }

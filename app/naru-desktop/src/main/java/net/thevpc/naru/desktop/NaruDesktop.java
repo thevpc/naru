@@ -14,7 +14,9 @@ import net.thevpc.nuts.app.NApplication;
 import net.thevpc.nuts.cmdline.NCmdLine;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.swing.NSwingUtils;
+import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLaf;
+import com.formdev.flatlaf.FlatLightLaf;
 
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
@@ -36,8 +38,13 @@ import java.util.prefs.Preferences;
  */
 @NApp
 public final class NaruDesktop {
-    private static final String DEFAULT_THEME = "com.formdev.flatlaf.FlatLightLaf";
+    /** Theme preferences: Follow system (default), or an explicit Graphite/Paper side. */
+    public static final String THEME_FOLLOW_SYSTEM = "system";
+    public static final String THEME_DARK = "dark";
+    public static final String THEME_LIGHT = "light";
+    private static final String DEFAULT_THEME = THEME_FOLLOW_SYSTEM;
     private static final String THEME_KEY = "lookAndFeelClass";
+    private static final String REDUCE_MOTION_KEY = "desktop.reduceMotion";
     private static final String FONT_SCALE_KEY = "desktop.fontScale";
     private static final String LAST_PROJECT_KEY = "desktop.lastProjectDirectory";
     private static final String WINDOW_STATE_KEY = "desktop.windowState";
@@ -192,6 +199,22 @@ public final class NaruDesktop {
         return preferences().get(THEME_KEY, DEFAULT_THEME);
     }
 
+    /** Reduce-motion preference; false by default so the short 120–160 ms fades remain enabled. */
+    public static boolean reduceMotion() {
+        return preferences().getBoolean(REDUCE_MOTION_KEY, false);
+    }
+
+    public static void setReduceMotion(boolean on) {
+        if (reduceMotion() == on) {
+            return;
+        }
+        preferences().putBoolean(REDUCE_MOTION_KEY, on);
+        for (java.awt.Window window : java.awt.Window.getWindows()) {
+            window.repaint();
+        }
+        net.thevpc.naru.desktop.ui.UiTheme.fireChanged();
+    }
+
     /**
      * Smallest / largest interface size the shortcut and the settings slider both allow.
      */
@@ -252,7 +275,13 @@ public final class NaruDesktop {
         applyTheme(className, true);
     }
 
-    private static void applyTheme(String className, boolean persist) {
+    /**
+     * Resolve the preference ({@code system}, {@code dark}, {@code light}, or a legacy FlatLaf
+     * class name) into a look-and-feel and the matching Graphite or Paper palette, push the tokens
+     * into the UIManager, then repaint every open window.
+     */
+    private static void applyTheme(String preference, boolean persist) {
+        String requested = preference == null || preference.isBlank() ? DEFAULT_THEME : preference.trim();
         try {
             // The app owns its typefaces: both are bundled, and FlatLaf must know the families
             // *before* the look-and-feel is installed, because that is the pass that resolves the
@@ -260,23 +289,38 @@ public final class NaruDesktop {
             Typefaces.install();
             FlatLaf.setPreferredFontFamily(Typefaces.UI);
             FlatLaf.setPreferredMonospacedFontFamily(Typefaces.MONO);
-            UIManager.setLookAndFeel(className);
+            String lower = requested.toLowerCase(java.util.Locale.ROOT);
+            String laf;
+            net.thevpc.naru.desktop.ui.UiTheme.Mode mode;
+            if (lower.equals(THEME_FOLLOW_SYSTEM) || lower.equals("follow system") || lower.equals("follow")) {
+                boolean dark = net.thevpc.naru.desktop.ui.UiTheme.systemPrefersDark();
+                laf = dark ? FlatDarkLaf.class.getName() : FlatLightLaf.class.getName();
+                mode = dark ? net.thevpc.naru.desktop.ui.UiTheme.Mode.DARK
+                        : net.thevpc.naru.desktop.ui.UiTheme.Mode.LIGHT;
+            } else if (lower.equals(THEME_DARK) || lower.equals("graphite")
+                    || lower.contains("dark") || lower.contains("darcula")) {
+                laf = lower.contains("darcula") ? "com.formdev.flatlaf.FlatDarculaLaf" : FlatDarkLaf.class.getName();
+                mode = net.thevpc.naru.desktop.ui.UiTheme.Mode.DARK;
+            } else if (lower.equals(THEME_LIGHT) || lower.equals("paper") || lower.contains("light")) {
+                laf = lower.contains("mac") ? "com.formdev.flatlaf.themes.FlatMacLightLaf" : FlatLightLaf.class.getName();
+                mode = net.thevpc.naru.desktop.ui.UiTheme.Mode.LIGHT;
+            } else {
+                // legacy class-name preference from an earlier build: honour it, derive the side
+                // from the class name (or the installed palette below)
+                laf = requested;
+                mode = lower.contains("dark") || lower.contains("darcula")
+                        ? net.thevpc.naru.desktop.ui.UiTheme.Mode.DARK
+                        : net.thevpc.naru.desktop.ui.UiTheme.Mode.LIGHT;
+            }
+            UIManager.setLookAndFeel(laf);
             themeBaseFont = UIManager.getFont("defaultFont");
             if (themeBaseFont == null) themeBaseFont = UIManager.getFont("Label.font");
-            // Keep the platform themes intact, but give their common controls one shared, softer
-            // shape language. Content panels use spacing and surface tone for grouping; these arcs
-            // apply to the controls FlatLaf knows how to paint (buttons, fields, scrollbars, etc.).
-            // A smaller button radius keeps compact glyph-button hovers rounded rather than
-            // clamped into a disc, without depending on per-component FlatLaf style properties.
-            UIManager.put("Button.arc", 6);
-            UIManager.put("Component.arc", 14);
-            UIManager.put("TextComponent.arc", 12);
-            UIManager.put("ScrollBar.trackArc", 999);
-            UIManager.put("ScrollBar.thumbArc", 999);
+            // Tokens first: controls, custom panes and syntax colours all ask UiTheme for their hue.
+            net.thevpc.naru.desktop.ui.UiTheme.installIntoUIManager(mode);
+            // Keep the controls one shared shape language: compact button radius, card/panel arcs.
             UIManager.put("Button.margin", new Insets(4, 9, 4, 9));
-            UIManager.put("Component.focusWidth", 1);
             applyScaledFontDefaults(100);
-            if (persist) preferences().put(THEME_KEY, className);
+            if (persist) preferences().put(THEME_KEY, requested);
             if (persist) for (java.awt.Window window : java.awt.Window.getWindows()) {
                 SwingUtilities.updateComponentTreeUI(window);
                 applyLadderFonts(window);
@@ -287,8 +331,9 @@ public final class NaruDesktop {
             }
             applyScaledFontDefaults(fontScale());
             appliedFontScale = fontScale();
+            net.thevpc.naru.desktop.ui.UiTheme.fireChanged();
         } catch (Exception ex) {
-            throw new IllegalArgumentException("Could not apply theme " + className + ": " + ex.getMessage(), ex);
+            throw new IllegalArgumentException("Could not apply theme " + requested + ": " + ex.getMessage(), ex);
         }
     }
 

@@ -172,61 +172,11 @@ Architecture deep-dives live in [`documentation/architecture/`](documentation/ar
 
 ## TODO
 
-These are curated project-level follow-ups, not a dump of every source comment. The
-required list covers completeness and reliability for the backend turn/store APIs; the
-nice-to-have list is broader product work.
-
-### Required
-
-- [x] **Complete the message-store contract.** Enforce append idempotency keys, creation
-  range filters, immutable creation ordering, correct keyset cursors, and position-ordered
-  history paging across the store API and its implementations. Keep old flat store methods
-  compatible. The file-backed store is one adapter, not the reference contract.
-- [x] **Finish turn concurrency semantics.** Implement `INTERRUPT`, define and persist
-  original outcomes for idempotent retries, and complete queued-input and disconnect
-  behavior.
-- [x] **Finish resource lifecycle behavior.** Make restartable MCP resources reacquire
-  lazily on wake and verify that live-resource pin declarations prevent unsafe
-  hibernation.
-- [x] **Add backend acceptance coverage.** Test hibernate/wake round trips, multiple
-  waiting tasks, pinning, concurrent upserts/submits, event ordering and lag, capacity
-  eviction, idempotency, and legacy-session loading.
-- [x] **Prove checkpoint recovery.** Inject failures between checkpoint pieces and verify
-  that reloads remain valid, message references never dangle, and file-store compatibility
-  is preserved.
-- [x] **Run the file-store tests in a writable test environment.** Test JVMs point
-  `naru.userHome` at a per-module `target/test-user-home` (overridable with
-  `-Dnaru.test.userHome=...`), so file-store and agent tests never touch the user's
-  global `~/.naru`.
-
-### Nice to have
-
-- [x] Add an embedding provider SPI (OpenAI-compatible, Ollama and native Gemini wires, batched inputs with dimension and usage).
-- [x] Add a pgvector integration.
-- [x] Add a first-party retrieval-augmented generation (RAG) pipeline.
-- [x] Surface detailed provider model-discovery errors in `/model list` (and `/model registered`).
-- [x] Add end-to-end examples for application-owned stores and backend turn handling.
-- [x] Review model capability metadata and tune per-model context limits as provider
-  catalogs evolve.
-
-All TODO items above are complete; the corresponding reports live under
-[`documentation/done/`](documentation/done/). The desktop plan Phases 0–6 and the Phase 2
-open list are also closed, including `TurnApiHost` parity.
-
-### Post-v1 feature closure
-
-Remaining feature work is tracked in
-[`documentation/plans/remaining-feature-closure.md`](documentation/plans/remaining-feature-closure.md):
-
-- [ ] **Extension-declared model registration parameters** — provider-owned
-  `paramDeclarations()`, declared secret/alias handling, llama.cpp knobs, form support, and
-  regenerated user-guide parameter tables.
-- [ ] **Desktop UX refresh closure** — resolve the six design decisions in
-  `documentation/plans/desktop-ux-refresh.md` and implement its tokens/theme, chrome/rail,
-  transcript/composer, panels/dialogs, and accessibility phases.
-- [ ] **External provider live verification** — run credential-backed checks for rows still
-  marked unverified in `documentation/thinking-control-mapping.md`, recording URL + date, or
-  keep them explicitly unverified when credentials are unavailable.
+- [ ] **Extension-declared model registration parameters** — provider-owned parameter
+  declarations across core, CLI and desktop.
+- [ ] **Desktop UX refresh** — visual system, themes and accessibility.
+- [ ] **Live provider verification** — credential-backed checks where credentials are
+  available; unavailable providers remain explicitly unverified.
 
 ---
 

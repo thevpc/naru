@@ -20,37 +20,32 @@ import java.awt.Color;
 public final class UiPalette {
 
     /** Doing its work now: an open session, a live task, a context gauge with room left. */
-    public static final Color LIVE = new Color(0x10, 0xB9, 0x81);
+    public static final Color LIVE = UiTheme.graphite().success();
     /** Getting there, or waiting on something: a session that is still opening. */
-    public static final Color PENDING = new Color(0xF5, 0x9E, 0x0B);
+    public static final Color PENDING = UiTheme.graphite().warning();
     /** Something the reader has to look at: a failed task, a nearly full context window. */
-    public static final Color ATTENTION = new Color(0xEF, 0x44, 0x44);
+    public static final Color ATTENTION = UiTheme.graphite().danger();
     /** No state worth reporting: a closed session, a gauge that has nothing to measure yet. */
-    public static final Color IDLE = new Color(0x9C, 0xA3, 0xAF);
+    public static final Color IDLE = UiTheme.graphite().textMuted();
     /** The app icon's cyan: brand only, never a state. */
-    public static final Color BRAND = new Color(0x38, 0xBD, 0xF8);
+    public static final Color BRAND = UiTheme.brand();
 
     private UiPalette() {
     }
 
     /** The interface's own accent, for the ordinary case where a hue carries no state. */
     public static Color accent() {
-        Color accent = UIManager.getColor("Component.accentColor");
-        if (accent == null) accent = UIManager.getColor("Component.focusColor");
-        return accent != null ? accent : new Color(45, 115, 205);
+        return UiTheme.accent();
     }
 
     /** The colour of text that is there to be found, not read first. */
     public static Color muted() {
-        Color muted = UIManager.getColor("Label.disabledForeground");
-        return muted != null ? muted : new Color(130, 140, 150);
+        return UiTheme.textMuted();
     }
 
     /** The hairline colour: panel dividers, gauge tracks, unfocused outlines. */
     public static Color border() {
-        Color border = UIManager.getColor("Component.borderColor");
-        if (border == null) border = UIManager.getColor("Separator.foreground");
-        return border != null ? border : new Color(210, 215, 225);
+        return UiTheme.border();
     }
 
     /**

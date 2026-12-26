@@ -61,6 +61,16 @@ public interface NaruModelProvider extends NComponent {
     String name();
 
     /**
+     * Provider-owned parameter declarations: knobs beyond the core registration vocabulary that
+     * this provider type understands. Default empty, so every existing provider remains source- and
+     * behaviour-compatible. The store, directive and desktop form read these declarations for
+     * canonical keys, alias folding, secret handling, validation and completion.
+     */
+    default List<NaruModelParamDeclaration> paramDeclarations() {
+        return List.of();
+    }
+
+    /**
      * The implementation type behind this instance: {@code gemini}, {@code ollama},
      * ... Defaults to {@link #name()} — a built-in provider is its own type — while
      * an instance created by {@link #newInstance(String)} keeps reporting the type

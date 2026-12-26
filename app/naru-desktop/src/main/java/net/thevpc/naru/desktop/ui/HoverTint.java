@@ -32,6 +32,7 @@ public final class HoverTint extends JButton {
     private static final int EDGE_ALPHA = 158;
 
     private final Color hue;
+    private final javax.swing.Icon drawnIcon;
 
     /**
      * A borderless control carrying {@code glyph}, tinting to {@code hue} under the pointer.
@@ -40,6 +41,19 @@ public final class HoverTint extends JButton {
     public HoverTint(String glyph, Color hue, String tip) {
         super(glyph);
         this.hue = hue;
+        this.drawnIcon = null;
+        configure(tip);
+    }
+
+    /** A borderless control drawing a theme-aware line icon, tinting to {@code hue} on hover. */
+    public HoverTint(javax.swing.Icon icon, Color hue, String tip) {
+        super("");
+        this.hue = hue;
+        this.drawnIcon = icon;
+        configure(tip);
+    }
+
+    private void configure(String tip) {
         setToolTipText(tip);
         getAccessibleContext().setAccessibleName(tip);
         setFocusable(false);
@@ -75,12 +89,19 @@ public final class HoverTint extends JButton {
             g2.setStroke(new BasicStroke(1f));
             g2.drawRoundRect(1, 1, getWidth() - 2, getHeight() - 2, arc, arc);
         }
-        // The glyph takes the same hue, walked from the theme's own button text so it never loses
-        // contrast with the bar. Set around the superclass call, and handed back after: the paint
-        // must not leave the button wearing a colour the model of the control does not have.
+        // The glyph (or drawn icon) takes the same hue, walked from the theme's own button text
+        // so it never loses contrast with the bar. Set around the painting and handed back after:
+        // the paint must not leave the button wearing a colour the model does not have.
         Color before = getForeground();
-        setForeground(UiPalette.mix(textColor(), UiPalette.readable(hue), level));
-        super.paintComponent(g);
+        Color ink = UiPalette.mix(textColor(), UiPalette.readable(hue), level);
+        setForeground(ink);
+        if (drawnIcon != null) {
+            int x = (getWidth() - drawnIcon.getIconWidth()) / 2;
+            int y = (getHeight() - drawnIcon.getIconHeight()) / 2;
+            drawnIcon.paintIcon(this, g2, Math.max(0, x), Math.max(0, y));
+        } else {
+            super.paintComponent(g);
+        }
         setForeground(before);
         g2.dispose();
     }

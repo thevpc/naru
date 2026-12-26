@@ -232,6 +232,27 @@ public final class NaruModelRegistrationRules {
                     reg.endpointType(), knownProviderTypes(session)));
         }
 
+        // provider-declared knobs fold aliases onto canonical keys and validate by their declared
+        // kind before any write; core fields keep priority over a duplicate declaration
+        List<NaruModelParamDeclaration> declarations = typeProvider.paramDeclarations();
+        if (declarations == null) {
+            declarations = List.of();
+        }
+        if (!declarations.isEmpty()) {
+            reg = reg.withDeclarations(declarations);
+            for (Map.Entry<String, NElement> e : reg.extras().entrySet()) {
+                NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(declarations, e.getKey());
+                if (d == null) {
+                    continue;
+                }
+                if (e.getValue() != null && !e.getValue().isNull() && !d.accepts(e.getValue())) {
+                    return fail(problems, String.format(
+                            "invalid --%s '%s': wants %s.",
+                            d.key(), e.getValue(), kindWords(d.kind())));
+                }
+            }
+        }
+
         // --protocol must name a wire shape this type speaks: naming the type's own default wire
         // id is a no-op accepted idempotently; anything else is rejected rather than silently
         // ignored, because an unknown id is never guessed at
@@ -418,11 +439,45 @@ public final class NaruModelRegistrationRules {
     }
 
     /**
+     * The provider-declared parameters for a provider type, or empty when the type is unknown or
+     * declares nothing. Hosts share this lookup so completion and forms read the same list.
+     */
+    public static List<NaruModelParamDeclaration> paramDeclarations(NaruSession session, String providerType) {
+        NaruModelProvider p = findProviderType(session, providerType);
+        if (p == null) {
+            return List.of();
+        }
+        try {
+            List<NaruModelParamDeclaration> declarations = p.paramDeclarations();
+            return declarations == null ? List.of() : List.copyOf(declarations);
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    private static String kindWords(NaruRegistrationFields.Kind kind) {
+        switch (kind) {
+            case BOOL:
+                return "true or false";
+            case INT:
+                return "a whole number";
+            case FLOAT:
+                return "a number";
+            case TEXT_LIST:
+                return "a comma-separated list";
+            case RAW:
+                return "a value or structured element";
+            default:
+                return "text";
+        }
+    }
+
+    /**
      * The provider implementing a <b>type</b> (never an instance id): materializing a
      * registration and validating a provider both need the type's class, and a built-in always
      * exists under its own type name.
      */
-    private static NaruModelProvider findProviderType(NaruSession session, String type) {
+    public static NaruModelProvider findProviderType(NaruSession session, String type) {
         if (NBlankable.isBlank(type) || session == null) {
             return null;
         }

@@ -954,7 +954,12 @@ public class NaruSessionImpl implements NaruSession, NToElement {
     }
 
     private NaruRegistrationStore registrationStore() {
-        return workspace instanceof NaruWorkspaceImpl ? ((NaruWorkspaceImpl) workspace).getRegistrations() : null;
+        NaruRegistrationStore store = workspace instanceof NaruWorkspaceImpl
+                ? ((NaruWorkspaceImpl) workspace).getRegistrations() : null;
+        if (store != null) {
+            store.setDeclarationLookup(type -> NaruModelRegistrationRules.paramDeclarations(this, type));
+        }
+        return store;
     }
 
     /**

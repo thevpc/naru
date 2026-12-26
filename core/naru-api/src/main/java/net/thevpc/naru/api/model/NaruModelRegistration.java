@@ -111,6 +111,8 @@ public class NaruModelRegistration implements NToElement {
     private final Integer maxRetries;
     // what this core version does not declare
     private final Map<String, NElement> extras;
+    /** Provider-owned declarations that give extras their key, kind and secret treatment. */
+    private final List<NaruModelParamDeclaration> paramDeclarations;
     /**
      * The declared field values, canonical name to value, taken once. {@link #equals(Object)} and
      * {@link #hashCode()} run on this rather than on {@link #storedPairs()} because a store merge
@@ -161,6 +163,7 @@ public class NaruModelRegistration implements NToElement {
         this.retryPeriod = b.retryPeriod;
         this.maxRetries = b.maxRetries;
         this.extras = Collections.unmodifiableMap(new LinkedHashMap<>(b.extras));
+        this.paramDeclarations = b.paramDeclarations;
         this.valueSnapshot = Collections.unmodifiableMap(buildValueSnapshot());
     }
 
@@ -288,11 +291,18 @@ public class NaruModelRegistration implements NToElement {
         b.retryPeriod = retryPeriod;
         b.maxRetries = maxRetries;
         b.extras.putAll(extras);
+        b.paramDeclarations = paramDeclarations;
         // every value this registration carries is canonical — storedPairs() only ever reports
         // canonical names — so rebuilding it must not let an alias write displace one
         for (NaruRegistrationFields.Field<?> f : NaruRegistrationFields.fields()) {
             if (f.get(this) != null) {
                 b.canonicalWrites.add(f);
+            }
+        }
+        for (String k : extras.keySet()) {
+            NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(paramDeclarations, k);
+            if (d != null && d.key().equalsIgnoreCase(NStringUtils.strip(k))) {
+                b.declaredCanonicalWrites.add(d.key());
             }
         }
         return b;
@@ -555,8 +565,33 @@ public class NaruModelRegistration implements NToElement {
         return extras;
     }
 
+    /** Provider-owned declarations attached to this view; empty when the provider declares none. */
+    public List<NaruModelParamDeclaration> paramDeclarations() {
+        return paramDeclarations;
+    }
+
+    /**
+     * The same values with a provider's parameter declarations attached: extras aliases fold onto
+     * their canonical keys and declared kinds are normalized. The storage form is otherwise unchanged.
+     */
+    public NaruModelRegistration withDeclarations(List<NaruModelParamDeclaration> declarations) {
+        Builder b = toBuilder();
+        b.declarations(declarations);
+        return b.build();
+    }
+
     public NOptional<NElement> extra(String key) {
-        return NOptional.of(key == null ? null : extras.get(key));
+        if (key == null) {
+            return NOptional.ofEmpty();
+        }
+        NElement e = extras.get(key);
+        if (e == null) {
+            NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(paramDeclarations, key);
+            if (d != null) {
+                e = extras.get(d.key());
+            }
+        }
+        return NOptional.of(e);
     }
 
     // ── the storage boundary ──────────────────────────────────────────────────────
@@ -641,7 +676,7 @@ public class NaruModelRegistration implements NToElement {
         }
         Map<String, NElement> keep = new LinkedHashMap<>();
         for (Map.Entry<String, NElement> e : extras.entrySet()) {
-            if (isSecretLiteral(e.getKey(), e.getValue())) {
+            if (isSecretLiteral(e.getKey(), e.getValue(), paramDeclarations)) {
                 keep.put(e.getKey(), NElement.ofString(mask(e.getValue().asStringValue().get())));
             } else {
                 keep.put(e.getKey(), e.getValue());
@@ -662,13 +697,26 @@ public class NaruModelRegistration implements NToElement {
      * is no longer filed private by one layer and printed whole by another, and {@code api_key} is no
      * longer filed private and then never read.
      *
-     * <p>An <b>undeclared</b> name answers false. That is unchanged from before — the old set only
-     * ever held those four spellings — and it is the gap phase 3 of the plan closes by letting a
-     * provider declare its own knobs ({@code paramDeclarations()}) instead of core guessing by name.
+     * <p>An <b>undeclared</b> name answers false. A provider-owned knob becomes secret only when
+     * its provider declares it with {@link NaruModelParamDeclaration#isSecret()}; core never
+     * guesses a name it was not told about.
      */
     public static boolean isSecretParam(String name) {
+        return isSecretParam(name, List.of());
+    }
+
+    /**
+     * The parameter name holds a credential: either a core secret field or a provider-declared
+     * secret. Declarations are the only way a provider-owned knob becomes secret; core never guesses
+     * a name it was not told about.
+     */
+    public static boolean isSecretParam(String name, List<NaruModelParamDeclaration> declarations) {
         NaruRegistrationFields.Field<?> f = NaruRegistrationFields.find(name);
-        return f != null && f.isSecret();
+        if (f != null) {
+            return f.isSecret();
+        }
+        NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(declarations, name);
+        return d != null && d.isSecret();
     }
 
     /**
@@ -677,7 +725,12 @@ public class NaruModelRegistration implements NToElement {
      * {@code $NAME} value references nothing secret and stays public.
      */
     public static boolean isSecretLiteral(String name, NElement value) {
-        if (!isSecretParam(name) || value == null || !value.isAnyStringOrName()) {
+        return isSecretLiteral(name, value, List.of());
+    }
+
+    public static boolean isSecretLiteral(String name, NElement value,
+                                          List<NaruModelParamDeclaration> declarations) {
+        if (!isSecretParam(name, declarations) || value == null || !value.isAnyStringOrName()) {
             return false;
         }
         String s = value.asStringValue().orNull();
@@ -863,7 +916,11 @@ public class NaruModelRegistration implements NToElement {
             }
             first = false;
             NElement v = e.getValue();
-            sb.append(e.getKey()).append('=').append(v.isAnyStringOrName() ? v.asStringValue().get() : v.toString());
+            if (isSecretLiteral(e.getKey(), v, paramDeclarations)) {
+                sb.append(e.getKey()).append('=').append(mask(v.asStringValue().get()));
+            } else {
+                sb.append(e.getKey()).append('=').append(v.isAnyStringOrName() ? v.asStringValue().get() : v.toString());
+            }
         }
         return sb.append('}').toString();
     }
@@ -902,11 +959,14 @@ public class NaruModelRegistration implements NToElement {
         private String retryPeriod;
         private Integer maxRetries;
         private final Map<String, NElement> extras = new LinkedHashMap<>();
+        private List<NaruModelParamDeclaration> paramDeclarations = List.of();
+        /** Provider-declared extras already written under their canonical key. */
+        private final Set<String> declaredCanonicalWrites = new HashSet<>();
         /**
-         * Fields already written under their canonical name. A write that arrives through an alias
-         * ({@code api_key}, {@code host}) may not displace one that arrived canonically: a file pair
-         * that names the same field twice would otherwise decide the value by which file it read
-         * last. See {@link Builder#put(String, NElement)}.
+         * Core fields already written under their canonical name. A write that arrives through an
+         * alias ({@code api_key}, {@code host}) may not displace one that arrived canonically: a
+         * file pair that names the same field twice would otherwise decide the value by which file
+         * it read last. See {@link Builder#put(String, NElement)}.
          */
         private final Set<NaruRegistrationFields.Field<?>> canonicalWrites = new HashSet<>();
 
@@ -1044,9 +1104,86 @@ public class NaruModelRegistration implements NToElement {
             return this;
         }
 
-        /** Set or clear (null) one undeclared parameter. */
+        /**
+         * Attach provider-owned parameter declarations, canonicalizing any extras already in the
+         * builder: aliases fold to their canonical key and declared kinds normalize. Core fields keep
+         * priority, so a declaration naming a core key never shadows the core field.
+         */
+        public Builder declarations(List<NaruModelParamDeclaration> declarations) {
+            List<NaruModelParamDeclaration> copy = cleanDeclarations(declarations);
+            this.paramDeclarations = copy;
+            if (!this.extras.isEmpty()) {
+                Map<String, NElement> old = new LinkedHashMap<>(this.extras);
+                this.extras.clear();
+                this.declaredCanonicalWrites.clear();
+                Set<String> canonicalPresent = new HashSet<>();
+                for (String k : old.keySet()) {
+                    if (NaruRegistrationFields.find(k) != null) {
+                        continue;
+                    }
+                    NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(copy, k);
+                    if (d != null && d.key().equalsIgnoreCase(NStringUtils.strip(k))) {
+                        canonicalPresent.add(d.key());
+                    }
+                }
+                for (Map.Entry<String, NElement> e : old.entrySet()) {
+                    if (NaruRegistrationFields.find(e.getKey()) != null) {
+                        this.extras.put(e.getKey(), e.getValue());
+                        continue;
+                    }
+                    NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(copy, e.getKey());
+                    if (d == null) {
+                        this.extras.put(e.getKey(), e.getValue());
+                        continue;
+                    }
+                    boolean canonical = d.key().equalsIgnoreCase(NStringUtils.strip(e.getKey()));
+                    if (!canonical && canonicalPresent.contains(d.key())) {
+                        continue;
+                    }
+                    if (canonical) {
+                        this.declaredCanonicalWrites.add(d.key());
+                    }
+                    if (e.getValue() != null && !e.getValue().isNull()) {
+                        this.extras.put(d.key(), d.normalize(e.getValue()));
+                    }
+                }
+            }
+            return this;
+        }
+
+        private static List<NaruModelParamDeclaration> cleanDeclarations(
+                List<NaruModelParamDeclaration> declarations) {
+            if (declarations == null || declarations.isEmpty()) {
+                return List.of();
+            }
+            Map<String, NaruModelParamDeclaration> out = new LinkedHashMap<>();
+            for (NaruModelParamDeclaration d : declarations) {
+                if (d != null) {
+                    out.putIfAbsent(d.key().toLowerCase(Locale.ROOT), d);
+                }
+            }
+            return Collections.unmodifiableList(new ArrayList<>(out.values()));
+        }
+
+        /** Set or clear (null) one extra parameter, folding a declared alias to its canonical key. */
         public Builder extras(String key, NElement value) {
             if (key == null) {
+                return this;
+            }
+            NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(paramDeclarations, key);
+            if (d != null) {
+                boolean canonical = d.key().equalsIgnoreCase(NStringUtils.strip(key));
+                if (!canonical && declaredCanonicalWrites.contains(d.key())) {
+                    return this;
+                }
+                if (canonical) {
+                    declaredCanonicalWrites.add(d.key());
+                }
+                if (value == null || value.isNull()) {
+                    extras.remove(d.key());
+                } else {
+                    extras.put(d.key(), d.normalize(value));
+                }
                 return this;
             }
             if (value == null || value.isNull()) {

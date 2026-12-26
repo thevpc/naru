@@ -1,5 +1,6 @@
 package net.thevpc.naru.impl.engine;
 
+import net.thevpc.naru.api.model.NaruModelParamDeclaration;
 import net.thevpc.naru.api.model.NaruModelRegistration;
 import net.thevpc.naru.api.model.NaruRegistrationFields;
 import net.thevpc.naru.api.model.NaruRegistrationOrigin;
@@ -14,10 +15,12 @@ import net.thevpc.nuts.util.NStringUtils;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 /**
  * The registration store: four files on two axes.
@@ -77,6 +80,12 @@ public class NaruRegistrationStore {
 
     /** The layers, weakest first: the last one to contribute a field owns it. */
     private final Layer[] layers;
+    /**
+     * Resolves provider-owned parameter declarations from an endpoint type ({@code gemini},
+     * {@code llamacpp}, or the internal {@code custom}). The session wires this to its registry;
+     * standalone stores default to none.
+     */
+    private volatile Function<String, List<NaruModelParamDeclaration>> declarationLookup = type -> List.of();
 
     public NaruRegistrationStore(NPath publicPath, NPath privatePath) {
         this(null, null, publicPath, privatePath);
@@ -111,14 +120,33 @@ public class NaruRegistrationStore {
         return new StoredStringMap<>(path, NElement.class);
     }
 
+    /** Wire the provider-facing declaration lookup used for secret handling and alias folding. */
+    public void setDeclarationLookup(Function<String, List<NaruModelParamDeclaration>> lookup) {
+        this.declarationLookup = lookup == null ? type -> List.of() : lookup;
+    }
+
+    private List<NaruModelParamDeclaration> declarationsFor(String endpointType) {
+        try {
+            List<NaruModelParamDeclaration> declarations = declarationLookup.apply(
+                    endpointType == null ? NaruModelRegistration.CUSTOM_TYPE : endpointType);
+            return declarations == null ? List.of() : declarations;
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
     /**
      * The merged file view of one id, handed to the registration one field at a time: this map is the
      * store's own merge buffer, never the API a caller manipulates, so it is poured through
      * {@link NaruModelRegistration.Builder#put(String, NElement)} — which folds aliases and checks
      * kinds — rather than accepted as a loose parameter bag.
      */
-    private static NaruModelRegistration build(String id, Map<String, NElement> fields) {
+    private static NaruModelRegistration build(String id, Map<String, NElement> fields,
+                                               List<NaruModelParamDeclaration> declarations) {
         NaruModelRegistration.Builder b = NaruModelRegistration.builder(id);
+        if (declarations != null && !declarations.isEmpty()) {
+            b.declarations(declarations);
+        }
         fields.forEach(b::put);
         return b.build();
     }
@@ -132,7 +160,7 @@ public class NaruRegistrationStore {
         if (m == null) {
             return NOptional.ofEmpty();
         }
-        return NOptional.of(build(iid, m.fields));
+        return NOptional.of(build(iid, m.fields, declarationsFor(endpointTypeOf(m.fields))));
     }
 
     /**
@@ -146,7 +174,8 @@ public class NaruRegistrationStore {
     public Map<String, NaruModelRegistration> toMap() {
         Map<String, NaruModelRegistration> out = new TreeMap<>();
         for (String k : allIds()) {
-            out.put(k, build(k, merge(k).fields));
+            Map<String, NElement> fields = merge(k).fields;
+            out.put(k, build(k, fields, declarationsFor(endpointTypeOf(fields))));
         }
         return out;
     }
@@ -187,15 +216,21 @@ public class NaruRegistrationStore {
      */
     public void put(NaruModelRegistration registration, NaruRegistrationScope scope) {
         Layer layer = layer(scope);
+        List<NaruModelParamDeclaration> declarations = declarationsFor(registration.endpointType());
+        if (declarations.isEmpty()) {
+            declarations = registration.paramDeclarations();
+        }
+        NaruModelRegistration effective = declarations.isEmpty()
+                ? registration : registration.withDeclarations(declarations);
         NObjectElementBuilder pub = NElement.ofObjectBuilder();
         NObjectElementBuilder priv = NElement.ofObjectBuilder();
         boolean hasPrivate = false;
-        for (NPairElement p : registration.storedPairs()) {
+        for (NPairElement p : effective.storedPairs()) {
             String key = p.key().asStringValue().orNull();
             if (key == null) {
                 continue;
             }
-            if (NaruModelRegistration.isSecretLiteral(key, p.value())) {
+            if (NaruModelRegistration.isSecretLiteral(key, p.value(), declarations)) {
                 priv.set(key, p.value());
                 hasPrivate = true;
             } else {
@@ -292,17 +327,51 @@ public class NaruRegistrationStore {
     }
 
     /** The scope's two files overlaid for one id, or null when neither declares it. */
-    private static Map<String, NElement> layerFields(Layer layer, String iid) {
+    private Map<String, NElement> layerFields(Layer layer, String iid) {
         NElement pub = layer.publicStore.get(iid).orNull();
         NElement priv = layer.privateStore.get(iid).orNull();
         if (pub == null && priv == null) {
             return null;
         }
+        String endpointType = endpointTypeOf(pub, priv);
+        List<NaruModelParamDeclaration> declarations = declarationsFor(endpointType);
         Map<String, NElement> m = new LinkedHashMap<>();
         Set<String> canonical = new LinkedHashSet<>();
-        collectInto(m, canonical, pub);
-        collectInto(m, canonical, priv);
+        collectInto(m, canonical, pub, declarations);
+        collectInto(m, canonical, priv, declarations);
         return m;
+    }
+
+    /** The endpoint type a raw stored picture names, before alias folding. */
+    private static String endpointTypeOf(NElement... layers) {
+        String provider = null;
+        for (NElement layer : layers) {
+            if (layer == null || !layer.isListContainer()) {
+                continue;
+            }
+            for (NPairElement p : layer.asListContainer().get().namedPairs()) {
+                String k = p.key().asStringValue().orNull();
+                if (k != null && k.equalsIgnoreCase("provider")) {
+                    String v = identityValue(p.value());
+                    if (v != null) {
+                        provider = v;
+                    }
+                }
+            }
+        }
+        return provider == null ? NaruModelRegistration.CUSTOM_TYPE : provider;
+    }
+
+    private static String endpointTypeOf(Map<String, NElement> fields) {
+        for (Map.Entry<String, NElement> e : fields.entrySet()) {
+            if (e.getKey().equalsIgnoreCase("provider")) {
+                String v = identityValue(e.getValue());
+                if (v != null) {
+                    return v;
+                }
+            }
+        }
+        return NaruModelRegistration.CUSTOM_TYPE;
     }
     /**
      * Whether two layers describe the same endpoint: a layer that names no {@code provider} (or
@@ -343,7 +412,8 @@ public class NaruRegistrationStore {
      * {@code apiKey: $VAR} in the public pair is not silently displaced by {@code api_key: sk-…} in
      * the private one.
      */
-    private static void collectInto(Map<String, NElement> m, Set<String> canonical, NElement element) {
+    private static void collectInto(Map<String, NElement> m, Set<String> canonical, NElement element,
+                                    List<NaruModelParamDeclaration> declarations) {
         if (element == null || !element.isListContainer()) {
             return;
         }
@@ -352,12 +422,14 @@ public class NaruRegistrationStore {
             if (k == null) {
                 continue;
             }
+            String key;
             NaruRegistrationFields.Field<?> f = NaruRegistrationFields.find(k);
-            if (f == null) {
-                m.put(k, p.value());
-                continue;
+            if (f != null) {
+                key = f.key();
+            } else {
+                NaruModelParamDeclaration d = NaruRegistrationFields.findDeclaration(declarations, k);
+                key = d == null ? k : d.key();
             }
-            String key = f.key();
             boolean canonicalSpelling = key.equalsIgnoreCase(k);
             if (!canonicalSpelling && canonical.contains(key)) {
                 continue;

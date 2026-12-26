@@ -120,6 +120,15 @@ public final class HoverFader {
             // Nothing to fade: a row that was never lit does not need a timer to say so.
             return;
         }
+        if (UiTheme.reduceMotion()) {
+            component.putClientProperty(LEVEL, inside ? 1f : 0f);
+            Timer running = component.getClientProperty(TIMER) instanceof Timer t ? t : null;
+            if (running != null) {
+                running.stop();
+            }
+            component.repaint();
+            return;
+        }
         Timer timer = timer(component);
         timer.setDelay(TICK_MS);
         timer.start();
@@ -135,6 +144,13 @@ public final class HoverFader {
     }
 
     private static void step(JComponent component) {
+        if (UiTheme.reduceMotion()) {
+            boolean inside = pointerAt.inside(component);
+            component.putClientProperty(LEVEL, inside ? 1f : 0f);
+            component.repaint();
+            timer(component).stop();
+            return;
+        }
         // The pointer is re-asked each tick rather than trusted from the last event, which is what
         // dims a row whose exit event never came.
         boolean inside = pointerAt.inside(component);
