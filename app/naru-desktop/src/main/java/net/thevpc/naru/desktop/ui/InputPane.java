@@ -1,6 +1,7 @@
 package net.thevpc.naru.desktop.ui;
 
 import net.thevpc.naru.api.model.NaruModelContext;
+import net.thevpc.naru.api.agent.NaruInputMode;
 import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.model.NaruModelKey;
 import net.thevpc.naru.api.registry.NaruLineCompletion;
@@ -52,6 +53,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
     private final JButton queued = new JButton("⏳ 0");
     private final JButton model = new JButton("⚡");
     private final JComboBox<String> agentMode = new JComboBox<>();
+    private final JLabel inputMode = new JLabel("LINE");
     private final ThinkingControl thinking = new ThinkingControl();
     /**
      * True while {@link #refreshModes()} is writing the combo, so its listener can tell that from a click.
@@ -176,6 +178,9 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         attach.setToolTipText("Attach files to this task conversation");
         thinking.setToolTipText("Thinking for the selected task — the model decides which choices are offered");
         thinking.setOpaque(false);
+        UiFonts.apply(inputMode, UiFonts.CAPTION, Font.BOLD);
+        inputMode.setForeground(UiPalette.muted());
+        inputMode.getAccessibleContext().setAccessibleName("Input mode");
         attach.addActionListener(e -> {
             javax.swing.JFileChooser chooser = new javax.swing.JFileChooser();
             chooser.setMultiSelectionEnabled(true);
@@ -186,6 +191,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         left.add(model);
         left.add(agentMode);
         left.add(thinking);
+        left.add(inputMode);
         left.add(attach);
         left.add(queued);
         tools.add(left, BorderLayout.WEST);
@@ -787,6 +793,18 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         }
         // A mode belongs to a task; with none selected there is nothing for the choice to mean.
         agentMode.setEnabled(task != null && owner != null);
+        NaruInputMode shownMode = NaruInputMode.LINE;
+        try {
+            if (task != null && task.inputMode() != null) {
+                shownMode = task.inputMode();
+            }
+        } catch (RuntimeException stopped) {
+            shownMode = NaruInputMode.LINE;
+        }
+        inputMode.setText(shownMode == NaruInputMode.BLOC ? "BLOC" : "LINE");
+        inputMode.setToolTipText(shownMode == NaruInputMode.BLOC
+                ? "BLOC input mode — collect lines until /buffer off switches back to LINE"
+                : "LINE input mode — /buffer on switches to BLOC");
     }
 
     /** Open the model picker, as the composer's model button does. */

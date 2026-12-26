@@ -288,6 +288,37 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
         }
     }
 
+    @Override
+    public NaruSession openSession() {
+        Object lock = LOCKS.computeIfAbsent(id, x -> new Object());
+        synchronized (lock) {
+            Live live;
+            boolean startedNow = false;
+            synchronized (LIVE_LOCK) {
+                live = LIVE.get(id);
+                if (live == null) {
+                    ensureCapacity();
+                    live = activate();
+                    LIVE.put(id, live);
+                    live.session.start();
+                    live.started = true;
+                    startedNow = true;
+                } else if (!live.started) {
+                    live.session.start();
+                    live.started = true;
+                    startedNow = true;
+                }
+            }
+            if (startedNow) {
+                synchronized (live.monitor) {
+                    live.changes++;
+                    live.monitor.notifyAll();
+                }
+            }
+            return live.session;
+        }
+    }
+
     /** Make {@code pending} the active turn whose output goes to its interaction. Called under the live monitor. */
     private void activateCurrent(Live live, Pending pending, long targetTaskId) {
         live.current = pending;

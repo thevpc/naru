@@ -15,6 +15,9 @@ import net.thevpc.naru.api.title.NaruTitleRequest;
 import net.thevpc.naru.api.util.NaruUtils;
 import net.thevpc.naru.api.store.NaruSessionIntegrity;
 import net.thevpc.naru.api.store.NaruSessionIntegrityReport;
+import net.thevpc.naru.api.store.NaruRestoreResult;
+import net.thevpc.naru.api.store.NaruSessionVersionStore;
+import net.thevpc.naru.api.store.NaruVersionRef;
 import net.thevpc.naru.api.store.NaruSessionScope;
 import net.thevpc.naru.api.store.NaruSessionStore;
 import net.thevpc.nuts.cmdline.*;
@@ -136,11 +139,47 @@ public class NaruSessionDirective extends NaruDirectiveBase {
 //            }
 //        });
         register(new AbstractSubCommand("restore", NText.ofPlain("restore from the store"),
-                new SubCommandHelp("[--id=<prefix>|--name=<name>]", "restore a running session from the store; defaults to the current session")
+                new SubCommandHelp("[--id=<prefix>|--name=<name>]", "restore a running session from the store; defaults to the current session"),
+                new SubCommandHelp("<version> [--id=<prefix>|--name=<name>]", "restore a committed version into a running session")
         ) {
             @Override
             public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
                 return executeRestore(context, cmdLine);
+            }
+        });
+        register(new AbstractSubCommand("versions", NText.ofPlain("list committed session versions"),
+                new SubCommandHelp("[--id=<prefix>|--name=<name>]", "list committed versions, newest first; defaults to the current session")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                return executeVersions(context, cmdLine);
+            }
+        });
+        register(new AbstractSubCommand("commit", NText.ofPlain("commit a session version"),
+                new SubCommandHelp("[<reason>...] [--label=<label>] [--id=<prefix>|--name=<name>]",
+                        "save and commit the running session as a restore point")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                return executeCommit(context, cmdLine);
+            }
+        });
+        register(new AbstractSubCommand("label", NText.ofPlain("label a committed version"),
+                new SubCommandHelp("<version> <label>... [--id=<prefix>|--name=<name>]",
+                        "give a committed version a human label")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                return executeLabelVersion(context, cmdLine);
+            }
+        });
+        register(new AbstractSubCommand("diff", NText.ofPlain("compare two committed versions"),
+                new SubCommandHelp("<from> <to> [--id=<prefix>|--name=<name>]",
+                        "show the task-level difference between two committed versions")
+        ) {
+            @Override
+            public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
+                return executeDiffVersions(context, cmdLine);
             }
         });
         register(new AbstractSubCommand("save", NText.ofPlain("save session")
@@ -229,6 +268,8 @@ public class NaruSessionDirective extends NaruDirectiveBase {
         String name;
         /** {@code --model=} for {@code /session title}; ignored by every other subcommand. */
         String model;
+        /** {@code --label=} for {@code /session commit}; ignored by every other subcommand. */
+        String versionLabel;
         boolean repair;
         String error;
         final List<String> positionals = new ArrayList<>();
@@ -291,6 +332,13 @@ public class NaruSessionDirective extends NaruDirectiveBase {
                     cmdLine.next();
                     ta.model = optionValue(cmdLine, a);
                     if (NBlankable.isBlank(ta.model)) {
+                        ta.error = "missing value for " + a.image();
+                        return ta;
+                    }
+                } else if (a.key().equals("--label")) {
+                    cmdLine.next();
+                    ta.versionLabel = optionValue(cmdLine, a);
+                    if (NBlankable.isBlank(ta.versionLabel)) {
                         ta.error = "missing value for " + a.image();
                         return ta;
                     }
@@ -466,7 +514,8 @@ public class NaruSessionDirective extends NaruDirectiveBase {
      */
     private static final Set<String> TARGET_SUBCOMMANDS = Set.of(
             "current", "save", "restore", "reset", "copy",
-            "public", "private", "delete", "rename", "title", "load");
+            "public", "private", "delete", "rename", "title", "load",
+            "versions", "commit", "label", "diff");
 
     /**
      * Subcommands whose positional words name sessions rather than being free text.
@@ -777,15 +826,162 @@ public class NaruSessionDirective extends NaruDirectiveBase {
         if (ta.error != null) {
             return fail(context, ta.error);
         }
+        if (ta.positionals.size() > 1) {
+            return fail(context, "/session restore takes at most one version; usage: /session restore [<version>]");
+        }
+        String version = ta.positionals.isEmpty() ? null : ta.positionals.get(0);
         return withTarget(context, task, ta, target -> {
             if (target.live == null) {
                 return fail(context, NMsg.ofC(
                         "session %s is not running; /session restore needs a running session",
                         target.uuid).toString());
             }
-            target.live.restoreFromStore();
-            context.outln(NMsg.ofC("Restored session: %s", target.live.name()));
-            return NaruStmtResult.ofSuccess();
+            if (version == null) {
+                target.live.restoreFromStore();
+                context.outln(NMsg.ofC("Restored session: %s", target.live.name()));
+                return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
+            }
+            try {
+                NaruRestoreResult result = target.live.versionStore().restore(version);
+                context.outln(NMsg.ofC("Restored version %s: %s/%s tasks, %s messages%s",
+                        result.version(), result.tasksRestored(), result.tasksTotal(),
+                        result.messagesRestored(),
+                        result.problems().isEmpty() ? "" : " — " + String.join("; ", result.problems())));
+                return result.problems().isEmpty()
+                        ? NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()))
+                        : NaruStmtResult.ofError(NMsg.ofC("version restore had %s problem(s): %s",
+                        result.problems().size(), String.join("; ", result.problems())));
+            } catch (RuntimeException e) {
+                return fail(context, e.getMessage() == null ? String.valueOf(e) : e.getMessage());
+            }
+        });
+    }
+
+    public NaruStmtResult executeVersions(SubCommandContext context, NCmdLine cmdLine) {
+        NaruTask task = context.task();
+        TargetArgs ta = parseTargetArgs(task, cmdLine);
+        if (ta.error != null) {
+            return fail(context, ta.error);
+        }
+        if (!ta.positionals.isEmpty()) {
+            return fail(context, "/session versions takes no positional arguments");
+        }
+        return withTarget(context, task, ta, target -> {
+            if (target.live == null) {
+                return fail(context, NMsg.ofC(
+                        "session %s is not running; /session versions needs a running session",
+                        target.uuid).toString());
+            }
+            try {
+                NaruSessionVersionStore store = target.live.versionStore();
+                List<NaruVersionRef> versions = store.list();
+                if (versions.isEmpty()) {
+                    context.outln(NMsg.ofC("No committed versions for %s.", target.displayName()));
+                } else {
+                    for (NaruVersionRef v : versions) {
+                        context.outln(NMsg.ofC("#%s%s%s%s",
+                                v.seq(),
+                                v.isHead() ? " HEAD" : "",
+                                v.label() == null || v.label().isBlank() ? "" : " [" + v.label() + "]",
+                                v.reason() == null || v.reason().isBlank() ? "" : " — " + v.reason()));
+                    }
+                }
+                return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
+            } catch (RuntimeException e) {
+                return fail(context, e.getMessage() == null ? String.valueOf(e) : e.getMessage());
+            }
+        });
+    }
+
+    public NaruStmtResult executeCommit(SubCommandContext context, NCmdLine cmdLine) {
+        NaruTask task = context.task();
+        TargetArgs ta = parseTargetArgs(task, cmdLine);
+        if (ta.error != null) {
+            return fail(context, ta.error);
+        }
+        String reason = ta.positionals.isEmpty() ? null : String.join(" ", ta.positionals);
+        return withTarget(context, task, ta, target -> {
+            if (target.live == null) {
+                return fail(context, NMsg.ofC(
+                        "session %s is not running; /session commit needs a running session",
+                        target.uuid).toString());
+            }
+            try {
+                target.live.save();
+                NaruVersionRef v = target.live.versionStore().commit(reason, ta.versionLabel);
+                context.outln(NMsg.ofC("Committed version #%s%s",
+                        v.seq(),
+                        v.label() == null || v.label().isBlank() ? "" : " [" + v.label() + "]"));
+                return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
+            } catch (RuntimeException e) {
+                return fail(context, e.getMessage() == null ? String.valueOf(e) : e.getMessage());
+            }
+        });
+    }
+
+    public NaruStmtResult executeLabelVersion(SubCommandContext context, NCmdLine cmdLine) {
+        NaruTask task = context.task();
+        TargetArgs ta = parseTargetArgs(task, cmdLine);
+        if (ta.error != null) {
+            return fail(context, ta.error);
+        }
+        if (ta.positionals.size() < 2) {
+            return fail(context, "usage: /session label <version> <label>");
+        }
+        String version = ta.positionals.get(0);
+        String label = String.join(" ", ta.positionals.subList(1, ta.positionals.size()));
+        return withTarget(context, task, ta, target -> {
+            if (target.live == null) {
+                return fail(context, NMsg.ofC(
+                        "session %s is not running; /session label needs a running session",
+                        target.uuid).toString());
+            }
+            try {
+                NaruVersionRef v = target.live.versionStore().label(version, label);
+                context.outln(NMsg.ofC("Labeled version #%s as %s", v.seq(), v.label()));
+                return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
+            } catch (RuntimeException e) {
+                return fail(context, e.getMessage() == null ? String.valueOf(e) : e.getMessage());
+            }
+        });
+    }
+
+    public NaruStmtResult executeDiffVersions(SubCommandContext context, NCmdLine cmdLine) {
+        NaruTask task = context.task();
+        TargetArgs ta = parseTargetArgs(task, cmdLine);
+        if (ta.error != null) {
+            return fail(context, ta.error);
+        }
+        if (ta.positionals.size() != 2) {
+            return fail(context, "usage: /session diff <from> <to>");
+        }
+        String from = ta.positionals.get(0);
+        String to = ta.positionals.get(1);
+        return withTarget(context, task, ta, target -> {
+            if (target.live == null) {
+                return fail(context, NMsg.ofC(
+                        "session %s is not running; /session diff needs a running session",
+                        target.uuid).toString());
+            }
+            try {
+                NaruRestoreResult.Diff diff = target.live.versionStore().diff(from, to);
+                if (diff.isEmpty()) {
+                    context.outln(NMsg.ofC("No differences between %s and %s.", from, to));
+                } else {
+                    for (String added : diff.added()) {
+                        context.outln(NMsg.ofC("+ %s", added));
+                    }
+                    for (String removed : diff.removed()) {
+                        context.outln(NMsg.ofC("- %s", removed));
+                    }
+                    for (Map.Entry<String, String> changed : new TreeMap<>(diff.changed()).entrySet()) {
+                        context.outln(NMsg.ofC("~ %s — %s", changed.getKey(), changed.getValue()));
+                    }
+                }
+                return NaruStmtResult.ofSuccess(NElement.of(context.out().filteredText()));
+            } catch (RuntimeException e) {
+                return fail(context, e.getMessage() == null ? String.valueOf(e) : e.getMessage());
+            }
         });
     }
 

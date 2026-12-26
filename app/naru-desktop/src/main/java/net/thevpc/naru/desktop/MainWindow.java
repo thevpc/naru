@@ -3,6 +3,7 @@ package net.thevpc.naru.desktop;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.plan.NaruPlanService;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.host.TurnApiHost;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
 import net.thevpc.naru.desktop.model.SessionGrouping;
 import net.thevpc.naru.desktop.ui.InputPane;
@@ -1839,6 +1840,18 @@ public final class MainWindow extends JFrame {
         }
     }
 
+    private static InteractionHost newSessionHost() {
+        return "turn".equalsIgnoreCase(System.getProperty("naru.desktop.host", "interaction"))
+                ? new TurnApiHost() : new InteractionHost();
+    }
+
+    /** Execute the window-close path when a directive (for example {@code /exit}) asks to leave. */
+    private void requestExit() {
+        if (isDisplayable()) {
+            dispatchEvent(new WindowEvent(this, WindowEvent.WINDOW_CLOSING));
+        }
+    }
+
     /** Close whatever is open and bind a fresh session to {@code dir}. */
     public void openProject(NPath dir) {
         openProject(dir, null);
@@ -1864,12 +1877,13 @@ public final class MainWindow extends JFrame {
     private void openProject(NPath dir, String restoreId, net.thevpc.naru.api.store.NaruSessionScope restoreScope,
                              boolean selectOnCreate, String projectId) {
         SwingUtilities.invokeLater(() -> {
-            host = new InteractionHost();
+            host = newSessionHost();
             // the queue drains from the first frame, so whatever the engine writes while the
             // workspace is still resolving shows up instead of being buffered behind the boot
             host.startFlushTimer();
             NaruSessionModel created = new NaruSessionModel(() -> NaruDesktop.workspace(dir), dir, host,
                     restoreId, restoreScope, restoreId == null ? projectId : null);
+            created.setExitHandler(this::requestExit);
             SessionEntry entry = new SessionEntry(restoreId, restoreScope, dir,
                     (net.thevpc.naru.api.agent.NaruResourceInfo) null, created, host);
             entry.projectId = restoreId == null ? projectId : null;
@@ -2117,7 +2131,7 @@ public final class MainWindow extends JFrame {
     private void activateSession(SessionEntry selected) {
         if (selected == null || selected.isGroup()) return;
         if (selected.model == null) {
-            InteractionHost selectedHost = new InteractionHost();
+            InteractionHost selectedHost = newSessionHost();
             selectedHost.startFlushTimer();
             selected.host = selectedHost;
             NaruSessionModel previous = selected.pendingTeardown;
@@ -2130,6 +2144,7 @@ public final class MainWindow extends JFrame {
                 if (previous != null) previous.awaitShutdown(REOPEN_TEARDOWN_WAIT_MS);
                 return NaruDesktop.workspace(selected.projectDir);
             }, selected.projectDir, selectedHost, selected.id, selected.scope);
+            selected.model.setExitHandler(this::requestExit);
             selected.model.start();
         }
         SessionView cached = selected.view;

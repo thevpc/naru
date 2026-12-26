@@ -10,6 +10,7 @@ import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruSessionListener;
 import net.thevpc.naru.api.agent.NaruSessionUsageListener;
+import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruRole;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.mode.NaruPromptMode;
@@ -25,6 +26,7 @@ import net.thevpc.naru.api.model.NaruMessage;
 import net.thevpc.naru.api.task.NaruTaskStackFrame;
 import net.thevpc.naru.api.task.NaruTaskStackItem;
 import net.thevpc.naru.desktop.host.InteractionHost;
+import net.thevpc.naru.desktop.host.TurnApiHost;
 import net.thevpc.naru.desktop.host.TranscriptEvent;
 import net.thevpc.naru.desktop.util.EDT;
 import net.thevpc.nuts.io.NPath;
@@ -81,6 +83,8 @@ public final class NaruSessionModel implements InteractionHost.Listener {
     /** The group this session is created under, or null. Ignored on a restore (see {@link #boot()}). */
     private final String projectId;
     private final InteractionHost host;
+    /** Non-null when the window was wired to the NaruSessionHandle-backed host. */
+    private final TurnApiHost turnHost;
     private final TranscriptModel transcript = new TranscriptModel();
     /**
      * The same calls, as a table. Shares the transcript's record of what the live stream already
@@ -173,6 +177,8 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      * while tokens are flowing.
      */
     private boolean streamingOutput;
+    /** Called on the EDT when a directive requests host exit (currently `/exit`). */
+    private volatile Runnable exitHandler;
     private final java.util.Map<Long, String> transcriptHistoryCursors = new java.util.LinkedHashMap<>();
 
     /**
@@ -252,6 +258,7 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         this.workspaceFactory = workspaceFactory;
         this.sessionDir = sessionDir;
         this.host = host;
+        this.turnHost = host instanceof TurnApiHost th ? th : null;
         this.restoreId = restoreId;
         this.restoreScope = restoreScope;
         this.projectId = projectId;
@@ -290,14 +297,7 @@ public final class NaruSessionModel implements InteractionHost.Listener {
     private void boot() {
         try {
             NaruWorkspace workspace = workspaceFactory.get();
-            var builder = workspace.newSession()
-                .sessionDir(sessionDir)
-                .id(restoreId == null ? java.util.UUID.randomUUID().toString() : restoreId)
-                .scope(restoreScope)
-                .interaction(host)
-                .banner(false)
-                .richTerm(false)
-                .sessionListener(new NaruSessionListener() {
+            NaruSessionListener listener = new NaruSessionListener() {
                     @Override
                     public void onEventAppended(net.thevpc.naru.api.scheduler.NaruEvent e) {
                         // A thinking setting changed — from /thinking, the composer
@@ -428,7 +428,15 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                             }
                         }
                     }
-                });
+                };
+            var builder = workspace.newSession()
+                .sessionDir(sessionDir)
+                .id(restoreId == null ? java.util.UUID.randomUUID().toString() : restoreId)
+                .scope(restoreScope)
+                .interaction(host)
+                .banner(false)
+                .richTerm(false)
+                .sessionListener(listener);
             // A user-created session gets the long-lived interactive task that its first line
             // will answer. A restored session already has its saved task tree: build() hydrates
             // it from the store because the id was given, and seeding another configured task
@@ -443,7 +451,13 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                     builder.project(projectId);
                 }
             }
-            session = builder.build();
+            if (turnHost != null) {
+                turnHost.setSessionListener(listener);
+                turnHost.build(builder);
+                session = turnHost.openSession();
+            } else {
+                session = builder.build();
+            }
             if (restoreId == null) {
                 // Create the durable session before the first turn. Task checkpoints are cheap
                 // but they deliberately do nothing while the store has no session record, which
@@ -492,7 +506,9 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                 onEdt(() -> { providerRateLimits.put(info.providerName(), info); fireChanged(); });
             }
         });
-        session.start();
+        if (turnHost == null) {
+            session.start();
+        }
         onEdt(() -> {
             booting = false;
             running = true;
@@ -1115,6 +1131,10 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             echoAndDeliver(line, r);
             return;
         }
+        if (turnHost != null) {
+            submitTurnHost(line);
+            return;
+        }
         long parked = parkedOnInputId;
         if (parked >= 0) {
             deliverToParkedTask(line, parked);
@@ -1123,6 +1143,46 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         if (canStartNewConversation()) {
             startConversation(line);
             statusText = "starting…";
+            fireChanged();
+        }
+    }
+
+    /** Submit a plain line through the turn handle when this session uses TurnApiHost. */
+    private void submitTurnHost(String line) {
+        long taskId = -1;
+        if (session != null) {
+            try {
+                taskId = session.foregroundTaskId();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (!line.isBlank()) {
+            rememberHistory(line);
+        }
+        turnActivity.beginTurn();
+        if (taskId < 0 || !markEchoDelivered(taskId, line)) {
+            echoUser(line, taskId);
+        }
+        statusText = "running";
+        fireChanged();
+        try {
+            NaruTurn turn = turnHost.submit(line);
+            if (turn != null && turn.result() != null) {
+                turn.result().whenComplete((result, failure) -> onEdt(() -> {
+                    if (failure != null) {
+                        notifyUser("could not finish this turn: " + failure);
+                    } else if (result != null && result.failure() != null) {
+                        notifyUser("could not finish this turn: " + result.failure());
+                    }
+                    refreshTasks();
+                    refreshModelLabel();
+                    fireChanged();
+                }));
+            }
+        } catch (RuntimeException ex) {
+            notifyUser("could not send this line: " + ex.getMessage());
+            statusText = "not sent";
+            refreshTasks();
             fireChanged();
         }
     }
@@ -1224,8 +1284,12 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             // is merged into that error text and reads as "nothing happened".
             host.beginDirectiveBlock();
             String why = null;
+            boolean exitRequested = false;
             try {
                 task.invokeDirective(line);
+            } catch (net.thevpc.nuts.util.NCancelException exit) {
+                // /exit is a normal request to leave the host, not a directive failure
+                exitRequested = true;
             } catch (RuntimeException ex) {
                 why = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
             } finally {
@@ -1233,7 +1297,20 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                 directiveRunning.set(false);
             }
             String failure = why;
+            boolean exit = exitRequested;
             onEdt(() -> {
+                if (exit) {
+                    statusText = "exit requested";
+                    Runnable handler = exitHandler;
+                    if (handler != null) {
+                        handler.run();
+                    }
+                    if (onFinished != null) {
+                        onFinished.accept(null);
+                    }
+                    fireChanged();
+                    return;
+                }
                 if (failure != null) {
                     notifyUser("directive failed: " + failure);
                     statusText = "directive failed";
@@ -1662,12 +1739,20 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             // no foreground task
         }
         long parked = -1;
+        NaruInputMode nextInputMode = NaruInputMode.LINE;
         for (NaruTask t : live) {
             NaruTaskStatus st;
             try {
                 st = t.status();
             } catch (RuntimeException e) {
                 continue;
+            }
+            if (t.id() == fg) {
+                try {
+                    nextInputMode = t.inputMode() == null ? NaruInputMode.LINE : t.inputMode();
+                } catch (RuntimeException ignored) {
+                    // a task deregistered mid-poll keeps the LINE fallback
+                }
             }
             if (st == NaruTaskStatus.BLOCKED_ON_INPUT && (parked < 0 || t.id() == fg)) {
                 parked = t.id();
@@ -1696,10 +1781,14 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                     err, 0));
         }
         parkedOnInputId = parked;
+        boolean inputModeChanged = inputMode != nextInputMode;
+        if (inputModeChanged) {
+            inputMode = nextInputMode;
+        }
         // engine order is a registry's iteration order; the monitor shows a tree, so the
         // arrangement happens here rather than in a widget that would redo it on every repaint
         List<TaskRow> arranged = TaskTree.arrange(out);
-        boolean changed = arranged.size() != tasks.size();
+        boolean changed = inputModeChanged || arranged.size() != tasks.size();
         if (!changed) {
             for (int i = 0; i < arranged.size(); i++) {
                 if (!arranged.get(i).equals(tasks.get(i))) {
@@ -2062,6 +2151,11 @@ public final class NaruSessionModel implements InteractionHost.Listener {
 
     public NaruInputMode inputMode() {
         return inputMode;
+    }
+
+    /** Install the EDT callback that `/exit` uses to close the host window. */
+    public void setExitHandler(Runnable exitHandler) {
+        this.exitHandler = exitHandler;
     }
 
     public void setInputMode(NaruInputMode mode) {

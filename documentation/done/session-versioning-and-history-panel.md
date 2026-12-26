@@ -51,13 +51,27 @@ and the desktop had no history UI.
 - `TabGlyphs.Kind.HISTORY` adds the clock face glyph; its distinctness from the other four
   tabs is covered by the existing painted-pixel test.
 
+## Console parity
+
+`/session` now exposes the same version handles the desktop History panel uses:
+
+- `/session commit [<reason>...] [--label=<label>]` saves and commits the running session.
+- `/session versions` lists committed versions newest first with `HEAD`, label and reason.
+- `/session label <version> <label>...` labels a committed version.
+- `/session diff <from> <to>` prints task-level added/removed/changed lines.
+- `/session restore <version>` restores a committed version into the running session;
+  `/session restore` with no version keeps its existing reload-from-store meaning.
+- `--id`/`--name` selectors work with all five subcommands and complete through the same
+  live-plus-saved session catalog as the other `/session` commands.
+
 ## Tests
 
 | Command | Result |
 | --- | --- |
 | `mvn -o -B -ntp -pl core/naru-api,core/naru-impl,modules/naru-store-file -Dtest=NaruSessionVersioningTest,NaruSessionInputApiTest -Dsurefire.failIfNoSpecifiedTests=false test` | **8 tests, green** (new 2 in `NaruSessionVersioningTest`) |
 | `DISPLAY=:3 mvn -o -B -ntp -pl app/naru-desktop -am -Dtest=VersionsModelTest,VersionTextTest,VersionPaneTest,TabGlyphsTest -Dsurefire.failIfNoSpecifiedTests=false test` | **9 tests, green** (`VersionsModelTest` 1, `VersionTextTest` 2, `VersionPaneTest` 1, `TabGlyphsTest` 5) |
-| `DISPLAY=:3 mvn -o -B -ntp install` | **BUILD SUCCESS** (full reactor; run after the versioning changes) |
+| `mvn -o -B -ntp -pl modules/sessions/naru-sessions-impl -Dtest=NaruSessionDirectiveTest test` | **34 tests, green** (includes commit/versions/label/diff/restore CLI coverage) |
+| `DISPLAY=:3 mvn -o -B -ntp install` | **BUILD SUCCESS** (full reactor; run after the versioning/console changes) |
 
 Coverage includes auto-saving before commit for a fresh session, commit/diff/label/restore
 through both the engine handle and the desktop model, unchanged-state dedupe, duplicate-label

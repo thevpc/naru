@@ -188,7 +188,14 @@ Model picker (`NaruRegistry`, `NaruModelFilter`, `session.listedModels()` for `/
 
 ### Phase 6: parity and `TurnApiHost`
 
-Walk all 38 directives in `HELP.md`: rendered / panel-ised / deliberately unchanged. Verify console behaviour against `README.md` and `examples/`. `TurnApiHost` only after **E5** (append idempotency, `INTERRUPT`, durable ordered delivery without clear-on-overflow, hibernate/wake tests). The acceptance test is that the same widget suite passes against both hosts.
+**Console version parity landed (2026-12-26).** `/session commit`, `versions`, `label`, `diff`
+and `restore <version>` now expose the version store from the console (with the existing
+reload-from-store `/session restore` still unchanged), matching the desktop History panel.
+Details are appended to [`documentation/done/session-versioning-and-history-panel.md`](../done/session-versioning-and-history-panel.md).
+
+**Directive parity audit landed (2026-12-26).** All 39 `HELP.md` directives plus the newer `help`, `approval`, `thinking`, `assess`, `compact` and `memory` directives are classified as panel-ised/rendered/deliberately unchanged. The audit also fixed `/exit` to invoke the host window-close path instead of reporting a failure and made `/buffer`'s LINE/BLOC state visible and synced in the composer. Details: [`documentation/done/desktop-directive-parity.md`](../done/desktop-directive-parity.md).
+
+**TurnApiHost adapter + model boot landed (2026-12-26).** `TurnApiHost extends InteractionHost` over `NaruSessionHandle` with builder configuration, delegated output/tool calls, session-listener forwarding, input-request forwarding through `requestId`, error/hibernate event mapping, eager `openSession()`, and `NaruSessionModel` boot/submission routing over the handle. Details: [`documentation/done/turn-api-host-adapter.md`](../done/turn-api-host-adapter.md). Remaining: parameterize the full desktop widget test set over both hosts.
 
 ## 6. v1 cut line
 

@@ -151,6 +151,10 @@ public class NaruSessionDirectiveTest {
 
     private NaruStmtResult call(String argument) {
         NaruTask task = task();
+        return callOn(task, argument);
+    }
+
+    private NaruStmtResult callOn(NaruTask task, String argument) {
         NaruDirective directive = session.registry().findDirective("session")
                 .orElseThrow(() -> new AssertionError("no /session directive"));
         NaruDirectiveCallContext ctx = new NaruDirectiveCallContextImpl("session", argument, task);
@@ -235,6 +239,55 @@ public class NaruSessionDirectiveTest {
         session.waitFor();
         assertEquals(NaruTaskStatus.DONE, t.status(),
                 "the restore task must complete instead of hanging the scheduler");
+    }
+
+    @Test
+    public void versionsCommitListLabelDiffAndRestoreThroughTheConsole() {
+        NaruTask chat = session.newTask(NaruTaskSpec.of().name("chat"));
+        chat.addHistory(NaruMessage.user("first"));
+
+        NaruStmtResult committed1 = callOn(chat, "commit baseline --label one");
+        assertEquals(0, committed1.exitCode(), () -> "commit failed: " + committed1.errorValue());
+        assertTrue(String.valueOf(committed1.successValue()).contains("Committed version #1 [one]"),
+                String.valueOf(committed1.successValue()));
+
+        chat.addHistory(NaruMessage.assistant("second"));
+        NaruStmtResult committed2 = callOn(chat, "commit progress");
+        assertEquals(0, committed2.exitCode(), () -> "second commit failed: " + committed2.errorValue());
+        assertTrue(String.valueOf(committed2.successValue()).contains("Committed version #2"),
+                String.valueOf(committed2.successValue()));
+
+        NaruStmtResult versions = callOn(chat, "versions");
+        assertEquals(0, versions.exitCode(), () -> "versions failed: " + versions.errorValue());
+        String listed = String.valueOf(versions.successValue());
+        assertTrue(listed.contains("#2 HEAD"), listed);
+        assertTrue(listed.contains("#1 [one]"), listed);
+
+        NaruStmtResult labeled = callOn(chat, "label 2 two words");
+        assertEquals(0, labeled.exitCode(), () -> "label failed: " + labeled.errorValue());
+        assertTrue(String.valueOf(labeled.successValue()).contains("Labeled version #2 as two words"),
+                String.valueOf(labeled.successValue()));
+
+        NaruStmtResult diff = callOn(chat, "diff one 2");
+        assertEquals(0, diff.exitCode(), () -> "diff failed: " + diff.errorValue());
+        assertTrue(String.valueOf(diff.successValue()).contains("history"),
+                String.valueOf(diff.successValue()));
+
+        NaruStmtResult restored = callOn(chat, "restore one");
+        assertEquals(0, restored.exitCode(), () -> "restore failed: " + restored.errorValue());
+        assertTrue(String.valueOf(restored.successValue()).contains("Restored version one"),
+                String.valueOf(restored.successValue()));
+        NaruTask after = session.findTask(chat.id()).orNull();
+        assertNotNull(after, "the committed task is live again");
+        assertTrue(after.history().stream().map(NaruMessage::getFilteredContent)
+                .anyMatch("first"::equals), "the first turn is back");
+        assertFalse(after.history().stream().map(NaruMessage::getFilteredContent)
+                .anyMatch("second"::equals), "the later turn is gone from the restored state");
+
+        NaruStmtResult missing = callOn(chat, "restore 99");
+        assertTrue(missing.exitCode() != 0, "unknown version must fail");
+        assertTrue(String.valueOf(missing.errorValue()).contains("no such version"),
+                String.valueOf(missing.errorValue()));
     }
 
     @Test
