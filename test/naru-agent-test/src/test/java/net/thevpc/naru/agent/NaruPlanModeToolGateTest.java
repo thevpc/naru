@@ -124,7 +124,7 @@ public class NaruPlanModeToolGateTest {
             // semantic search (in-memory index, no repo mutation)
             "semantic_index", "semantic_search",
             // planning itself
-            "plan_create", "plan_get", "plan_update",
+            "plan_create", "plan_add", "plan_get", "plan_update",
             // a clarifying question to the user: no file, process or network effect
             "ask_user",
             // durable research notes / retrieval (memory store only, no repo or process mutation)

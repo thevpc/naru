@@ -148,7 +148,7 @@ public class NaruPlanDirectiveProvider extends NaruDirectiveProviderBase {
                         return NaruStmtResult.ofSuccess();
                     }
                     NaruPlanExtension.plans(task.session()).setActivePlanId(null);
-                    logInfo(context, NMsg.ofStyledWarn("plan deactivated; a running item is not cancelled"));
+                    logInfo(context, NMsg.ofStyledWarn("plan deactivated; running item tasks are cancelled and return to ready"));
                     return NaruStmtResult.ofSuccess();
                 }
             });

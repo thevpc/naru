@@ -723,9 +723,10 @@ firing one:
 | `perm.default` (custom) | payload `{effect}` → `defaultEffect(...)`. |
 
 Both `POLICY_LOADED` (after project rules load/reload) and `DENIED` (one event per
-non-allowed decision) are fired. Still deliberately deferred: `TASK_TERMINATED`
-as a second teardown path (`onTaskDeregistered` already covers it) and `ttlMs`
-scheduled revocation.
+non-allowed decision) are fired. `TASK_TERMINATED` is also observed as a second
+teardown path for ephemeral `perm:spawn:<taskId>` rules, and a `perm.grant` event
+carrying `ttlMs` schedules automatic revocation after that delay (a rule replaced
+before the deadline keeps its replacement).
 
 Custom event names are declared as constants in `NaruPermissionsEvents`:
 

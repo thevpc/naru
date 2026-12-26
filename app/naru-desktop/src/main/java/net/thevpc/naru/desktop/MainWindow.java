@@ -13,6 +13,7 @@ import net.thevpc.naru.desktop.ui.InspectorPane;
 import net.thevpc.naru.desktop.ui.PlanPane;
 import net.thevpc.naru.desktop.ui.PermissionsPane;
 import net.thevpc.naru.desktop.ui.ApprovalsPane;
+import net.thevpc.naru.desktop.ui.VersionPane;
 import net.thevpc.naru.desktop.ui.TranscriptPane;
 import net.thevpc.naru.desktop.ui.UiPalette;
 import net.thevpc.naru.desktop.ui.WorkbenchPane;
@@ -162,6 +163,7 @@ public final class MainWindow extends JFrame {
     private PlanPane planPane;
     private PermissionsPane permissionsPane;
     private ApprovalsPane approvalsPane;
+    private VersionPane versionsPane;
     private NaruSessionModel session;
     private InteractionHost host;
     private boolean maximized;
@@ -2072,6 +2074,7 @@ public final class MainWindow extends JFrame {
         planPane = null;
         permissionsPane = null;
         approvalsPane = null;
+        versionsPane = null;
         sideTabs = null;
         inspectorTabs = null;
         SessionView view = new SessionView(model, selected);
@@ -2125,6 +2128,7 @@ public final class MainWindow extends JFrame {
         view.planPane = planPane;
         view.permissionsPane = permissionsPane;
         view.approvalsPane = approvalsPane;
+        view.versionsPane = versionsPane;
         // the inspector tables and the plan board need more room than a session row: without a
         // width of its own the column was squeezed until its placeholder text was cut off
         taskTools.setPreferredSize(new java.awt.Dimension(railWidth() * 3 / 2, 100));
@@ -2210,6 +2214,7 @@ public final class MainWindow extends JFrame {
         planPane = view.planPane;
         permissionsPane = view.permissionsPane;
         approvalsPane = view.approvalsPane;
+        versionsPane = view.versionsPane;
         sideTabs = view.sideTabs;
         conversationTabs = view.conversationTabs;
         composerSplit = view.composerSplit;
@@ -2264,6 +2269,7 @@ public final class MainWindow extends JFrame {
         planPane = null;
         permissionsPane = null;
         approvalsPane = null;
+        versionsPane = null;
         sideTabs = null;
         conversationTabs = null;
         composerSplit = null;
@@ -2288,6 +2294,7 @@ public final class MainWindow extends JFrame {
         if (view.planPane != null) view.planPane.dispose();
         if (view.permissionsPane != null) view.permissionsPane.dispose();
         if (view.approvalsPane != null) view.approvalsPane.dispose();
+        if (view.versionsPane != null) view.versionsPane.dispose();
         view.railHost.removeAll();
         if (activeView == view) detachActiveView();
     }
@@ -2779,6 +2786,7 @@ public final class MainWindow extends JFrame {
         PlanPane planPane;
         PermissionsPane permissionsPane;
         ApprovalsPane approvalsPane;
+        VersionPane versionsPane;
         JTabbedPane conversationTabs;
         JTabbedPane sideTabs;
         JTabbedPane inspectorTabs;
@@ -2798,7 +2806,7 @@ public final class MainWindow extends JFrame {
 
     private JTabbedPane sideTabs;
     private JTabbedPane conversationTabs;
-    /** The inspector's own strip: Tools, Requests, Context, Budget and Skills are its children. */
+    /** The inspector's own strip: Tools, Requests, Events, Context, Budget and Skills are its children. */
     private JTabbedPane inspectorTabs;
 
     private JTabbedPane sideTabs(NaruSessionModel session) {
@@ -2829,6 +2837,8 @@ public final class MainWindow extends JFrame {
         inspector.setJumpToPermissions(this::openPermissions);
         inspectorTabs = inspector.tabStrip();
         tabs.addTab("Inspect", inspector);
+        versionsPane = new VersionPane(session);
+        tabs.addTab("History", versionsPane);
         workbench = new WorkbenchPane(session);
         tabs.addTab("Workspace", workbench);
         // The first-level tabs get a shape each. The words stay — they are what selectSideTab and
@@ -2838,6 +2848,8 @@ public final class MainWindow extends JFrame {
                 "what this task may and may not do");
         TabGlyphs.decorate(tabs, tabs.indexOfTab("Inspect"), TabGlyphs.Kind.INSPECT,
                 "the tools called and the model requests made");
+        TabGlyphs.decorate(tabs, tabs.indexOfTab("History"), TabGlyphs.Kind.HISTORY,
+                "committed session versions, their diff and restore points");
         TabGlyphs.decorate(tabs, tabs.indexOfTab("Workspace"), TabGlyphs.Kind.WORKSPACE,
                 "the files, the changes and the tags");
         // One pixel of underline vanishes in a strip that wraps to two rows.
@@ -2845,6 +2857,7 @@ public final class MainWindow extends JFrame {
         this.sideTabs = tabs;
         this.permissionsPane = permissionsPane;
         this.approvalsPane = approvalsPane;
+        this.versionsPane = versionsPane;
         syncPlanTab();
         return tabs;
     }
@@ -2921,6 +2934,15 @@ public final class MainWindow extends JFrame {
         if (selectSideTab("Workspace") && workbench != null) {
             workbench.showToolTagsTab();
         }
+    }
+
+    /** Open the History tab and select one committed version, for gate harnesses/tests. */
+    public boolean showVersion(long seq) {
+        return selectSideTab("History") && versionsPane != null && versionsPane.selectVersion(seq);
+    }
+
+    public long selectedVersionSequence() {
+        return versionsPane == null ? -1 : versionsPane.selectedVersionSequence();
     }
 
     /**

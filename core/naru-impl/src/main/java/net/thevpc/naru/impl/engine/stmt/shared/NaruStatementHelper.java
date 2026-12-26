@@ -13,7 +13,7 @@ import net.thevpc.nuts.util.NOptional;
 import java.util.Set;
 
 public class NaruStatementHelper {
-    public static final Set<String> STATEMENT_KEYWORDS = Set.of("for", "while", "if", "else", "elseif", "end", "goto", "return", "call");
+    public static final Set<String> STATEMENT_KEYWORDS = Set.of("for", "while", "if", "else", "elseif", "end", "goto", "return", "call", "input");
     public static NOptional<NaruStatement> of(String cmd,String args) {
         if(cmd.startsWith(":") || cmd.endsWith(":")) {
             return NOptional.of(new NaruLabelStmt(cmd.replace(":"," ").trim()));
@@ -51,6 +51,9 @@ public class NaruStatementHelper {
             // null for anything a user actually wrote.
             case "return":{
                 return NOptional.of(new NaruReturnStmt(args));
+            }
+            case "input":{
+                return NOptional.of(new NaruInputStmt(args));
             }
         }
         return NOptional.ofNamedEmpty("unknown statement");
@@ -122,6 +125,8 @@ public class NaruStatementHelper {
                 return new NaruGotoStmt(element);
             case "CALL":
                 return new NaruCallStmt(element);
+            case "INPUT":
+                return new NaruInputStmt(element);
         }
         throw new NIllegalArgumentException(NMsg.ofC("invalid element %s", element));
     }

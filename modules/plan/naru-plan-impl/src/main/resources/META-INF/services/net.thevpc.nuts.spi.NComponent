@@ -4,3 +4,4 @@ net.thevpc.naru.ext.tools.plan.tags.NaruPlanToolTagProvider
 net.thevpc.naru.ext.tools.plan.NaruPlanExtension
 net.thevpc.naru.ext.tools.plan.modes.ImplementNaruPromptMode
 net.thevpc.naru.ext.tools.plan.modes.PlanNaruPromptMode
+net.thevpc.naru.ext.tools.plan.NaruPlanConfigKeysProvider

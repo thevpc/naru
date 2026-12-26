@@ -24,12 +24,13 @@ import java.awt.geom.Path2D;
  */
 public final class TabGlyphs {
 
-    /** The four first-level tabs of the right-hand rail. */
+    /** The five first-level tabs of the right-hand rail. */
     public enum Kind {
         PLAN,
         PERMISSIONS,
         INSPECT,
-        WORKSPACE
+        WORKSPACE,
+        HISTORY
     }
 
     /** One weight, round caps: a hairline at 100 % and still a hairline at 160 %. */
@@ -98,6 +99,7 @@ public final class TabGlyphs {
                 case PERMISSIONS -> paintPermissions(g);
                 case INSPECT -> paintInspect(g);
                 case WORKSPACE -> paintWorkspace(g);
+                case HISTORY -> paintHistory(g);
             }
             g.dispose();
         }
@@ -145,6 +147,13 @@ public final class TabGlyphs {
             box.lineTo(2, 13);
             box.closePath();
             g.draw(box);
+        }
+
+        /** A clock face: the session's past commits and restore points. */
+        private static void paintHistory(Graphics2D g) {
+            g.draw(new Ellipse2D.Float(2, 2, 12, 12));
+            g.draw(new Line2D.Float(8, 4.2f, 8, 8));
+            g.draw(new Line2D.Float(8, 8, 11.2f, 9.6f));
         }
     }
 }

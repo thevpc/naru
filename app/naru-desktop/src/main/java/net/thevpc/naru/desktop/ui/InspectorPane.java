@@ -20,6 +20,7 @@ public final class InspectorPane extends JPanel implements NaruSessionModel.List
     private final JTextArea context = area(), budget = area(), skills = area();
     private final RequestsPane requests;
     private final ToolsPane tools;
+    private final EventLogPane eventLog;
     private long taskId = -1;
     private long skillsForTask = Long.MIN_VALUE;
     private String skillsText = "";
@@ -36,6 +37,8 @@ public final class InspectorPane extends JPanel implements NaruSessionModel.List
         tabs.addTab("Tools", tools);
         requests = new RequestsPane(model.modelCallLog());
         tabs.addTab("Requests", requests);
+        eventLog = new EventLogPane(model.eventLog());
+        tabs.addTab("Events", eventLog);
         tabs.addTab("Context", scroll(context));
         tabs.addTab("Budget", scroll(budget));
         tabs.addTab("Skills", scroll(skills));
@@ -56,6 +59,11 @@ public final class InspectorPane extends JPanel implements NaruSessionModel.List
      */
     public JTabbedPane tabStrip() {
         return tabs;
+    }
+
+    /** The engine event-log panel, for headless tests and gate harnesses. */
+    public EventLogPane eventLogPane() {
+        return eventLog;
     }
 
     private static JTextArea area() {
@@ -187,5 +195,6 @@ public final class InspectorPane extends JPanel implements NaruSessionModel.List
         model.modelCallLog().removeListener(this);
         tools.dispose();
         requests.dispose();
+        eventLog.dispose();
     }
 }

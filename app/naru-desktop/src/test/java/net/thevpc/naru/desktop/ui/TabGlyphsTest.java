@@ -59,11 +59,11 @@ class TabGlyphsTest {
     }
 
     /**
-     * Four tabs the same grey word each is the problem being solved, so the shapes have to be
+     * Five tabs the same grey word each is the problem being solved, so the shapes have to be
      * distinguishable from one another — measured, not admired.
      */
     @Test
-    void theFourShapesAreNotFourNamesForTheSameShape() throws Exception {
+    void everyShapeIsDistinct() throws Exception {
         TabGlyphs.Kind[] kinds = TabGlyphs.Kind.values();
         BufferedImage[] painted = new BufferedImage[kinds.length];
         for (int i = 0; i < kinds.length; i++) {
@@ -120,7 +120,7 @@ class TabGlyphsTest {
     @Test
     void decoratingAddsAGlyphAndATipAndLeavesTheNameAlone() {
         JTabbedPane tabs = new JTabbedPane();
-        String[] titles = {"Plan", "Permissions", "Inspect", "Workspace"};
+        String[] titles = {"Plan", "Permissions", "Inspect", "Workspace", "History"};
         TabGlyphs.Kind[] kinds = TabGlyphs.Kind.values();
         for (int i = 0; i < titles.length; i++) {
             tabs.addTab(titles[i], new JLabel(titles[i] + " body"));

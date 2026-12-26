@@ -166,6 +166,20 @@ class NaruFileSessionVersionStore implements NaruSessionVersionStore {
             throw new IllegalStateException("cannot commit: no state was produced");
         }
         Manifest manifest = writeState(state);
+        // The hash is the identity: committing the same state again must return the existing
+        // version rather than append a duplicate (and the same contract is pinned by the JDBC store).
+        for (NaruVersionRef existing : list()) {
+            if (manifest.hash.equals(existing.hash())) {
+                return existing;
+            }
+        }
+        if (label != null && !label.isBlank()) {
+            for (NaruVersionRef existing : list()) {
+                if (label.equals(existing.label())) {
+                    throw new IllegalArgumentException("version label already exists: " + label);
+                }
+            }
+        }
         // objects, then ref, then HEAD: see the class comment for why this order
         long seq = nextSeq();
         NObjectElementBuilder ref = NObjectElementBuilder.of();

@@ -146,6 +146,8 @@ public class NaruSessionImpl implements NaruSession, NToElement {
     private boolean resumedFromStore;
     private boolean deferTaskCheckpoints;
     private boolean checkpointEachMessage = true;
+    /** True while a version restore writes the restored state back to the live store. */
+    private boolean restoringVersion;
     /**
      * Observers of provider-reported usage. Not persisted, and not part of session state:
      * an extension that wants usage across a reload re-registers in open().
@@ -2644,6 +2646,19 @@ public class NaruSessionImpl implements NaruSession, NToElement {
             }
 
             @Override
+            public NaruVersionRef commit(String reason, String label) {
+                return versionAction(() -> {
+                    NaruSessionVersionStore target = bound();
+                    if (target == UNSAVED_VERSIONS) {
+                        // let the unsaved handle say why, including the save() instruction
+                        return target.commit(reason, label, null);
+                    }
+                    NaruSessionState snapshot = captureVersionState();
+                    return target.commit(reason, label, () -> snapshot);
+                });
+            }
+
+            @Override
             public NaruVersionRef label(String seqOrLabel, String label) {
                 return bound().label(seqOrLabel, label);
             }
@@ -2651,6 +2666,28 @@ public class NaruSessionImpl implements NaruSession, NToElement {
             @Override
             public boolean restore(String seqOrLabel, NaruRestoreResult.Sink sink) {
                 return bound().restore(seqOrLabel, sink);
+            }
+
+            @Override
+            public NaruRestoreResult restore(String seqOrLabel) {
+                NaruRestoreResult result = versionAction(() -> {
+                    NaruSessionVersionStore target = bound();
+                    NaruSessionState[] loaded = new NaruSessionState[1];
+                    boolean found = target.restore(seqOrLabel, state -> loaded[0] = state);
+                    if (!found) {
+                        throw new IllegalArgumentException("no such version: " + seqOrLabel);
+                    }
+                    if (loaded[0] == null) {
+                        throw new IllegalStateException("version produced no state: " + seqOrLabel);
+                    }
+                    NaruSessionScope scope = store.scopeOf(uuid()).orElseGet(NaruSessionImpl.this::scopeForNewState);
+                    return applyVersionState(seqOrLabel, loaded[0], scope);
+                });
+                fireReloaded();
+                for (NaruSessionListener listener : sessionListeners) {
+                    listener.onSessionReloaded(NaruSessionImpl.this);
+                }
+                return result;
             }
 
             @Override
@@ -2663,6 +2700,189 @@ public class NaruSessionImpl implements NaruSession, NToElement {
                 return bound().gc(policy);
             }
         };
+    }
+
+    /**
+     * Runs a version operation under the stop-the-world lock and unwraps its original runtime
+     * exception, so callers see the documented {@link IllegalStateException} for an unsaved session
+     * or {@link IllegalArgumentException} for an unknown version rather than an ExecutionException
+     * wrapper from the workspace action queue.
+     */
+    private <T> T versionAction(NCallable<T> action) {
+        try {
+            return stopTheWorldAndWait(action);
+        } catch (RuntimeException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof java.util.concurrent.ExecutionException ee
+                    && ee.getCause() instanceof RuntimeException original) {
+                throw original;
+            }
+            if (cause instanceof RuntimeException original) {
+                throw original;
+            }
+            throw ex;
+        }
+    }
+
+    /**
+     * Captures the live session as a self-contained version snapshot. Called under
+     * {@link #stopTheWorldAndWait} so workers cannot mutate tasks while the state is assembled.
+     */
+    private NaruSessionState captureVersionState() {
+        NaruSessionData data = sessionData();
+        // The live store's optimistic-lock counter is persistence metadata, not session content:
+        // hashing it into the version manifest would make two identical states commit twice.
+        data.version(0);
+        NaruSessionState state = new NaruSessionState(data);
+        NaruSessionScope scope = store.scopeOf(uuid()).orElseGet(this::scopeForNewState);
+        for (NaruTask task : tasks.values()) {
+            NaruTaskImpl impl = (NaruTaskImpl) task;
+            NElement skeleton = impl.toSkeletonElement();
+            List<NaruMessage> history;
+            if (impl.isHistoryLoaded()) {
+                history = new ArrayList<>(impl.loadedHistorySnapshot());
+            } else {
+                try {
+                    history = store.loadHistory(uuid(), scope, task.id());
+                } catch (RuntimeException ex) {
+                    history = new ArrayList<>();
+                }
+            }
+            state.tasks().put(task.id(), NaruTaskState.of(
+                    task.id(), skeleton, new ArrayList<>(), history == null ? new ArrayList<>() : history));
+        }
+        for (Map.Entry<String, NaruRoutine> entry : routines.entrySet()) {
+            try {
+                NElement routine = entry.getValue().toElement();
+                if (routine != null) {
+                    state.routines().put(entry.getKey(), routine);
+                }
+            } catch (RuntimeException ignored) {
+                // a single unreadable routine must not prevent saving the rest of the snapshot
+            }
+        }
+        for (NaruSessionExtension extension : registry.sessionExtensions()) {
+            try {
+                NElement extensionState = extension.save(this);
+                if (extensionState != null) {
+                    state.extensions().put(extension.name(), extensionState);
+                }
+            } catch (RuntimeException ignored) {
+                // same isolation as saveSessionExtensions: one broken extension does not lose the snapshot
+            }
+        }
+        return state;
+    }
+
+    /**
+     * Applies a version snapshot to the live session and writes it back to the current store so
+     * the restore survives a restart. Called under {@link #stopTheWorldAndWait}.
+     */
+    private NaruRestoreResult applyVersionState(String version, NaruSessionState state,
+                                                NaruSessionScope scope) {
+        List<String> problems = new ArrayList<>();
+        NaruSessionData data = state.session();
+        NObjectElement o = data.toElement().asObject().get();
+        adoptStoredName(o);
+        this.creationInstant = NUtils.firstNonNull(data.creationInstant(), Instant.now());
+        this.modificationInstant = NUtils.firstNonNull(data.modificationInstant(), creationInstant);
+        this.pendingInputRequests.clear();
+        NElement mv = o.get("model").orElse(null);
+        this.model = mv == null || mv.isNull() ? null : new NaruModelConfig(mv);
+        this.sessionDir = data.sessionDir() == null ? sessionDir : NPath.of(data.sessionDir());
+        this.workingDir = data.workingDir() == null ? workingDir : NPath.of(data.workingDir());
+        this.projectId = data.projectId();
+        this.userName = data.user();
+        this.turnOutcomes.clear();
+        NElement outcomesElement = data.turnOutcomes();
+        if (outcomesElement != null && outcomesElement.isAnyObject()) {
+            for (var pair : outcomesElement.asObject().get().namedPairs()) {
+                String key = pair.key().asStringValue().orNull();
+                NaruTurnResult result = decodeTurnOutcome(pair.value());
+                if (key != null && result != null) {
+                    this.turnOutcomes.put(key, result);
+                }
+            }
+        }
+        env.clear();
+        for (Map.Entry<String, NElement> e : data.env().entrySet()) {
+            env.put(e.getKey(), NOptional.ofNullable(e.getValue()));
+        }
+
+        routines.clear();
+        persistedRoutineStates.clear();
+        for (Map.Entry<String, NElement> e : state.routines().entrySet()) {
+            if (e.getValue() == null) {
+                continue;
+            }
+            try {
+                NaruRoutineMem routine = new NaruRoutineMem(e.getValue());
+                routines.put(e.getKey(), routine);
+            } catch (RuntimeException ex) {
+                problems.add("routine " + e.getKey() + ": " + ex.getMessage());
+            }
+        }
+
+        tasks.clear();
+        persistedTaskStates.clear();
+        persistedHistories.clear();
+        persistedTaskMessageIds.clear();
+        long maxLong = -1;
+        int restoredTasks = 0;
+        long restoredMessages = 0;
+        for (Map.Entry<Long, NaruTaskState> e : state.tasks().entrySet()) {
+            NaruTaskState ts = e.getValue();
+            if (ts == null || ts.skeleton() == null || ts.skeleton().isNull()
+                    || !ts.skeleton().isAnyObject()) {
+                problems.add("task " + e.getKey() + " has no usable skeleton");
+                continue;
+            }
+            try {
+                NaruTaskImpl task = new NaruTaskImpl(withHistory(ts), this);
+                tasks.put(task.id(), task);
+                persistedTaskStates.put(task.id(), ts.skeleton().toString());
+                persistedTaskMessageIds.put(task.id(), new LinkedHashSet<>());
+                if (task.status() == NaruTaskStatus.BLOCKED_ON_INPUT) {
+                    NaruInputRequest request = new TaskInputRequest(task);
+                    pendingInputRequests.put(request.requestId(), request);
+                }
+                maxLong = Math.max(maxLong, task.id());
+                restoredTasks++;
+                restoredMessages += ts.history() == null ? 0 : ts.history().size();
+            } catch (RuntimeException ex) {
+                problems.add("task " + e.getKey() + ": " + ex.getMessage());
+            }
+        }
+        if (maxLong >= 0) {
+            long finalMax = maxLong;
+            maxTaskId.updateAndGet(current -> Math.max(current, finalMax));
+        }
+
+        persistedExtensionStates.clear();
+        for (NaruSessionExtension extension : registry.sessionExtensions()) {
+            try {
+                NElement extensionState = state.extensions().get(extension.name());
+                extension.load(this, extensionState);
+                if (extensionState != null) {
+                    persistedExtensionStates.put(extension.name(), extensionState.toString());
+                }
+                extension.open(this);
+            } catch (RuntimeException ex) {
+                problems.add("extension " + extension.name() + ": " + ex.getMessage());
+            }
+        }
+
+        restoringVersion = true;
+        try {
+            writeToStore(scope);
+        } catch (RuntimeException ex) {
+            problems.add("could not persist restored state: " + ex.getMessage());
+        } finally {
+            restoringVersion = false;
+        }
+        ((NaruSchedulerImpl) scheduler).reloadState();
+        return new NaruRestoreResult(version, restoredTasks, state.tasks().size(),
+                restoredMessages, problems);
     }
 
     /** What a never-saved session reports: nothing to read, and a reason for anything that writes. */
@@ -3270,8 +3490,10 @@ public class NaruSessionImpl implements NaruSession, NToElement {
         Set<String> oldIds = persistedTaskMessageIds.computeIfAbsent(id, x -> new LinkedHashSet<>());
         for (String cursor : ids) {
             if (oldIds.add(cursor)) {
-                if (sessionListener != null) sessionListener.onMessageComplete(id, cursor);
-                for (NaruSessionListener listener : sessionListeners) listener.onMessageComplete(id, cursor);
+                if (!restoringVersion) {
+                    if (sessionListener != null) sessionListener.onMessageComplete(id, cursor);
+                    for (NaruSessionListener listener : sessionListeners) listener.onMessageComplete(id, cursor);
+                }
             }
         }
         persistedTaskStates.put(id, skeletonHash);

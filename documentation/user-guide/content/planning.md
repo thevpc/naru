@@ -23,7 +23,7 @@ classpath and planning disappears; nothing in `naru-api` or `naru-impl` refers t
 - [8. Activation is human-only](#8-activation-is-human-only)
 - [9. Persistence](#9-persistence)
 - [10. Worked example](#10-worked-example)
-- [11. Not implemented yet](#11-not-implemented-yet)
+- [11. Execution loop, retries and preemption](#11-execution-loop-retries-and-preemption)
 - [12. Troubleshooting](#12-troubleshooting)
 
 ---
@@ -83,8 +83,10 @@ Read it. Edit it by asking for a change, or discard it. When you are satisfied:
 
 `81425562` is the plan's 8-character prefix — you never need to paste a full UUID.
 
-> **Heads-up:** activation currently only marks the plan active. Nothing dispatches
-> items to tasks yet. See [Not implemented yet](#11-not-implemented-yet).
+> **Execution:** once activated in an executing mode (`implement`), ready items are
+> dispatched as tasks, their dependencies advance automatically, and each item passes
+> its validator before it becomes `done`. See
+> [Execution loop, retries and preemption](#11-execution-loop-retries-and-preemption).
 
 ---
 
@@ -173,8 +175,12 @@ That is `<plan id> [<active>] <status> <done>/<total> - <goal>`.
 
 ### Notes on individual commands
 
-- **`/plan activate`** only *marks* a plan active; it does not cancel or start
-  anything by itself. A task already running is never cancelled by `deactivate`.
+- **`/plan activate`** selects the plan and, when the session is running in an
+  executing mode, dispatches its ready items according to `plan.maxConcurrency`.
+- **`/plan deactivate`** stops dispatching and cancels the active plan's running
+  item tasks; the interrupted items return to `ready` (their attempt is not burned)
+  while completed items keep their progress. Activating a different plan preempts
+  the previous active plan the same way.
 - **`/plan reopen`** only accepts a **finished** item. Reopening a running or blocked
   item is refused, because that would desynchronise the item's bookkeeping from the
   task doing the work. A reopened item becomes `ready` again immediately; its
@@ -197,6 +203,7 @@ These are model-callable, and all are tagged `plan`. A task only sees them once 
 | Tool          | Purpose                                                |
 |---------------|--------------------------------------------------------|
 | `plan_create` | Create a plan from a goal and a list of items          |
+| `plan_add`    | Append items to an existing plan, reusing existing keys |
 | `plan_update` | Report progress on one item                            |
 | `plan_get`    | Read a plan's items, statuses and dependencies         |
 | `think`       | Untagged scratchpad; always available, changes nothing |
@@ -216,6 +223,20 @@ Give an item a `key` whenever another item must wait for it, and list those keys
 `dependsOn`. A plan is rejected outright if the result would contain a cycle, and a
 rejected batch leaves the plan exactly as it was. Keys are remembered for the life of
 the plan, so a later batch can still refer to `survey` rather than a UUID.
+
+### `plan_add`
+
+| Argument              | Type   | Required | Meaning                                             |
+|:----------------------|--------|----------|-----------------------------------------------------|
+| `plan_id`             | string | no       | Plan id/prefix; defaults to the active plan         |
+| `items`               | array  | yes      | Items to append (same fields as `plan_create`)       |
+| `items[].description` | string | yes      | What this item must accomplish                      |
+| `items[].key`         | string | no       | Short name other items reference in `dependsOn`      |
+| `items[].dependsOn`   | string[] | no     | Keys already in the plan or in this batch           |
+| `items[].validator`   | enum   | no       | `none`, `model_review`, `user_approval`             |
+
+`plan_add` extends an existing plan without replacing earlier items; the plan's
+existing declaration keys stay in scope for new dependencies.
 
 ### `plan_update`
 
@@ -255,6 +276,22 @@ A gated item shows its validator in brackets in the rendered plan:
 
 Use `user_approval` for anything destructive or externally visible — cutting a
 release, deleting data, sending mail. It makes the session stop and wait for you.
+
+### How validation runs
+
+When an item's executor task finishes successfully:
+
+- `none` completes the item immediately (`done`).
+- `model_review` marks it `validating` and runs a separate review task asking for
+  `APPROVE` or `REJECT`; an approval completes it, a rejection consumes an attempt.
+- `user_approval` marks it `validating` and parks a task on the session input
+  channel (the same pending-input API as any other interactive question). Answer
+  `yes` to approve or `no` to reject.
+
+A failed executor task or rejected validator consumes one attempt. If attempts
+remain (`plan.maxAttempts`, default 3) the item returns to `ready` with a note and
+runs again; once exhausted it becomes `failed` with the reason in `notes`. An item
+the executor explicitly marks `blocked` stays terminal until a human reopens it.
 
 ---
 
@@ -378,22 +415,32 @@ in plain language rather than rebuilding the plan.
 
 ---
 
-## 11. Not implemented yet
+## 11. Execution loop, retries and preemption
 
-The graph, statuses, validators' *gating rules*, persistence and the full directive
-surface are implemented and tested. The **execution loop is not**, yet:
+The plan extension owns a dispatcher that runs while the session is active and an
+executing task is present (`implement` mode):
 
-| Missing | Consequence |
-|---|---|
-| **No dispatcher** | Activating a plan does not spawn a task per ready item. Ready items wait. |
-| **Validators are not run** | Nothing calls the gate, so no item reaches `done` on its own. |
-| **No retry policy** | `attempts` is tracked but never incremented by anything. |
-| **No preemption** | `/plan deactivate` does not stop a running task; cancel the task yourself. |
-| **No incremental-add tool** | `addItems` works in the engine and is tested, but no tool exposes it yet — ask the agent to plan again for now. |
+- Ready items are spawned as tasks in declaration order, up to
+  `plan.maxConcurrency` (default `1`). Each executor task inherits the host
+  task's tags/env/labels, receives the `plan` tag, and sees `planId`,
+  `planItemId` and `planAttempt` in its task env.
+- The executor reports progress with `plan_update`; when it finishes the
+  dispatcher runs the item's validator as described in
+  [Validators](#6-validators).
+- Items exceeding `plan.maxAttempts` (default `3`) become `failed` with the last
+  reason in `notes`.
+- `/plan deactivate` or activating another plan cancels the running executor,
+  review and approval tasks for the old plan, returns interrupted items to
+  `ready`, and removes their attempt burn.
+- `plan_add` exposes incremental graph extension to the model.
 
-So today a plan is a **reviewed, persisted, live-tracked document**: the agent keeps
-it up to date through `plan_update`, and you control its lifecycle. Automatic
-execution is the next slice.
+Both knobs are declared configuration keys (`plan.maxAttempts`,
+`plan.maxConcurrency`) so they appear in `/settings` and can be set per session or
+project. An item whose description starts with `/` is treated as a script (its
+lines are statements) rather than a model prompt, which makes deterministic plan
+steps possible. The generic `/input [--var=<name>] <prompt...>` statement asks one
+line on the session's input channel (resumable and persisted); it is what
+`user_approval` uses under the hood and is also usable directly in scripts.
 
 ---
 

@@ -112,6 +112,11 @@ reading personal secrets, and mutating `/budget` prices or labels.
 - `perm.denied` fires for each non-allowed decision (including `ask` gates) with
   actor, action, resource, effect, rule and reason; the extension also keeps a
   bounded recent-denial list for doctor.
+- `task-terminated` is a second teardown path that removes ephemeral
+  `perm:spawn:<taskId>` rules.
+- A `perm.grant` event with `ttlMs=<milliseconds>` schedules automatic revocation
+  of that rule after the delay; replacing the rule before then keeps the
+  replacement.
 - `/on perm.denied ...` can make a task react to its own denials.
 
 ## 7. Library embedding

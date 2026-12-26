@@ -91,6 +91,8 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
     private volatile NaruSession session;
     private volatile NaruPermissionsRuleStore store;
     private volatile boolean registered;
+    private volatile boolean closed;
+    private java.util.concurrent.ScheduledExecutorService expiryScheduler;
 
     @Override
     public String name() {
@@ -109,6 +111,7 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
     @Override
     public void open(NaruSession session) {
         this.session = session;
+        this.closed = false;
         if (this.store == null) {
             this.store = new NaruPermissionsRuleStore(session);
         }
@@ -210,6 +213,12 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
             case NaruPermissionsEvents.GRANT -> handleGrant(s, event.payload());
             case NaruPermissionsEvents.REVOKE -> handleRevoke(s, event.payload());
             case NaruPermissionsEvents.DEFAULT -> handleDefault(s, event.payload());
+            case NaruEvent.TASK_TERMINATED -> {
+                long tid = event.sourceTid();
+                if (tid > 0) {
+                    s.accessPolicy().removeRules(SOURCE_SPAWN_PREFIX + tid);
+                }
+            }
             default -> {
             }
         }
@@ -230,13 +239,55 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         if (id == null) {
             id = p.one("rule");
         }
-        s.accessPolicy().putRule(NaruPermissionsDirectiveProvider.buildRule(id, p, null));
-        if (id != null && p.one("index") != null) {
+        NaruPermissionRule installed = s.accessPolicy().putRule(
+                NaruPermissionsDirectiveProvider.buildRule(id, p, null));
+        String installedId = installed.id();
+        if (installedId != null && p.one("index") != null) {
             try {
-                s.accessPolicy().moveRule(id, Integer.parseInt(p.one("index")));
+                s.accessPolicy().moveRule(installedId, Integer.parseInt(p.one("index")));
             } catch (RuntimeException ignored) {
                 // an out-of-range index must not fail the event; the rule is installed
             }
+        }
+        String ttlText = p.one("ttlMs");
+        if (ttlText != null) {
+            long ttlMs = NLiteral.of(ttlText).asLong().orElse(-1L);
+            if (ttlMs > 0L && installedId != null) {
+                scheduleRuleExpiry(s, installedId, installed, ttlMs);
+            }
+        }
+    }
+
+    private java.util.concurrent.ScheduledExecutorService expiryScheduler() {
+        synchronized (this) {
+            if (expiryScheduler == null || expiryScheduler.isShutdown()) {
+                expiryScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "naru-permissions-expiry-" + System.identityHashCode(this));
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return expiryScheduler;
+        }
+    }
+
+    private void scheduleRuleExpiry(NaruSession s, String id, NaruPermissionRule installed, long delayMs) {
+        try {
+            expiryScheduler().schedule(() -> {
+                if (closed) {
+                    return;
+                }
+                try {
+                    NaruPermissionRule current = s.accessPolicy().rule(id).orNull();
+                    if (current == installed) {
+                        s.accessPolicy().removeRule(id);
+                    }
+                } catch (RuntimeException ignored) {
+                    // a session that has stopped no longer needs the expiry applied
+                }
+            }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // extension closed between the grant and scheduling
         }
     }
 
@@ -360,6 +411,13 @@ public class NaruPermissionsExtension implements NaruSessionExtension, NaruSessi
         // Unsubscribe only. The store is deliberately kept: close() runs during the
         // session stop, and a save() that arrives after it must still be able to hand
         // back the rules. The extension is discarded with the registry either way.
+        closed = true;
+        synchronized (this) {
+            if (expiryScheduler != null) {
+                expiryScheduler.shutdownNow();
+                expiryScheduler = null;
+            }
+        }
         NaruSession s = session;
         if (s != null && registered) {
             try {

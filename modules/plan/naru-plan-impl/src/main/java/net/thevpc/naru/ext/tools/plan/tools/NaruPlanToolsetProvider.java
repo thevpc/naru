@@ -41,7 +41,7 @@ public class NaruPlanToolsetProvider implements NaruToolsetProvider {
         // the structural tools are tagged PLAN, so a task only sees them once it has been
         // granted the plan tag; think is a no-op scratchpad and stays untagged
         return Arrays.asList(
-                new PlanCreateTool(), new PlanUpdateTool(), new PlanGetTool(), new ThinkTool()
+                new PlanCreateTool(), new PlanAddTool(), new PlanUpdateTool(), new PlanGetTool(), new ThinkTool()
         );
     }
 }

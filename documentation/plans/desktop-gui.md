@@ -172,7 +172,11 @@ tick with nothing dropped. Details and the re-run gate numbers:
 
 ### Phase 3: sessions and observability
 
-**E3 landed with one substitution** (promote `pendingInputs()`, `isHibernateEligible()`, `hasLiveTasks()`, `deliverPendingInput()` to the API; `rawSessionStore()` stays package-private because every method on it takes a `(uuid, scope)` pair and would hand a host write access to other saved sessions — the API gained `versionStore()`, bound to this session, instead) → sessions browser (`sessionStoreManager().list()`, `versionStore()` versions/diff) and pending-input panel. **E4** (`addEventLogListener` + replay-from-cursor) → event-log panel and resync.
+**E3 landed with one substitution** (promote `pendingInputs()`, `isHibernateEligible()`, `hasLiveTasks()`, `deliverPendingInput()` to the API; `rawSessionStore()` stays package-private because every method on it takes a `(uuid, scope)` pair and would hand a host write access to other saved sessions — the API gained `versionStore()`, bound to this session, instead) → sessions browser (`sessionStoreManager().list()`, `versionStore()` versions/diff) and pending-input panel.
+
+**E4 landed (2026-12-26).** `NaruSessionEventLog` gained listener registration, `replayAfter(cursor)` and `hasGapAfter(cursor)` (hole-aware, not only oldest-key expiry). The desktop binds it through `EventLogModel`, with automatic gap/rewind resync, and shows it as the **Events** tab inside **Inspect** via `EventLogPane`. Details and test results: [`documentation/done/event-log-and-resync.md`](../done/event-log-and-resync.md).
+
+**Session versions landed (2026-12-26).** `NaruSessionVersionStore` gained live-session `commit(reason,label)` and `restore(seqOrLabel)` conveniences; `NaruSessionImpl` snapshots/applies state under stop-the-world and persists restores; the file store now dedupes identical commits and rejects duplicate labels like JDBC. The desktop shows the **History** rail tab (`VersionsModel` + `VersionPane`) with commit/label/restore/clean and asynchronous task-level diff. Details: [`documentation/done/session-versioning-and-history-panel.md`](../done/session-versioning-and-history-panel.md).
 
 ### Phase 4: management panels
 

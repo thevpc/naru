@@ -96,6 +96,10 @@ public final class NaruSessionModel implements InteractionHost.Listener {
     private final PermissionsModel permissions = new PermissionsModel();
     /** The approvals queue view-model, bound to the optional approvals extension once booted. */
     private final ApprovalsModel approvals = new ApprovalsModel();
+    /** Scheduler event log projection, bound to the session's event log once booted. */
+    private final EventLogModel eventLog = new EventLogModel();
+    /** Committed session version history projection, bound to the session once booted. */
+    private final VersionsModel versions = new VersionsModel();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final List<String> inputHistory = new ArrayList<>();
     private int historyCursor = -1;
@@ -512,6 +516,16 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             } catch (RuntimeException e) {
                 approvals.attach(null);
             }
+            try {
+                eventLog.attach(session.eventLog());
+            } catch (RuntimeException e) {
+                eventLog.attach(null);
+            }
+            try {
+                versions.attach(session);
+            } catch (RuntimeException e) {
+                versions.attach(null);
+            }
             taskPoll = new Timer(TASK_POLL_MILLIS, e -> {
                 long t0 = System.nanoTime();
                 refreshTasks();
@@ -701,6 +715,8 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         // keep this model alive and paint onto a window that is closing
         permissions.detach();
         approvals.detach();
+        eventLog.detach();
+        versions.detach();
         closed = true;
         pending = null;
         parkedOnInputId = -1;
@@ -1787,6 +1803,22 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      */
     public ApprovalsModel approvals() {
         return approvals;
+    }
+
+    /**
+     * The scheduler event-log view-model, bound to {@code session.eventLog()} when the session
+     * boots and detached when the window closes.
+     */
+    public EventLogModel eventLog() {
+        return eventLog;
+    }
+
+    /**
+     * The committed version history view-model, bound to {@code session.versionStore()} when the
+     * session boots and detached when the window closes.
+     */
+    public VersionsModel versions() {
+        return versions;
     }
 
     /** The session directory, for widgets that read or write project files. */

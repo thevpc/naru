@@ -56,9 +56,39 @@ public class NaruPlanExtension implements NaruSessionExtension, NaruPlanService 
     /** The bridges between a host's listener and the manager's Runnable, so removal can match. */
     private final Map<NaruPlanListener, Runnable> planListeners = new ConcurrentHashMap<>();
 
+    private volatile NaruSession session;
+    private NaruPlanExecutor executor;
+    private Runnable managerListener;
+
     @Override
     public String name() {
         return "plan";
+    }
+
+    @Override
+    public void open(NaruSession session) {
+        this.session = session;
+        if (executor == null) {
+            executor = new NaruPlanExecutor(session, plans);
+        }
+        if (managerListener == null) {
+            managerListener = () -> {
+                NaruPlanExecutor e = executor;
+                if (e != null) {
+                    e.onPlansChanged();
+                }
+            };
+            plans.addChangeListener(managerListener);
+        }
+    }
+
+    @Override
+    public void onSessionStart(NaruSession session) {
+        this.session = session;
+        NaruPlanExecutor e = executor;
+        if (e != null) {
+            e.onSessionStart();
+        }
     }
 
     @Override
@@ -388,7 +418,13 @@ public class NaruPlanExtension implements NaruSessionExtension, NaruPlanService 
 
     @Override
     public void onModeChanged(NaruTask task, NaruPromptMode old, NaruPromptMode now) {
-        if (!isExecutingMode(now) || isExecutingMode(old)) {
+        boolean wasExecuting = isExecutingMode(old);
+        boolean isExecuting = isExecutingMode(now);
+        NaruPlanExecutor e = executor;
+        if (e != null) {
+            e.onModeChanged(task, wasExecuting, isExecuting);
+        }
+        if (!isExecuting || wasExecuting) {
             // only entering an executing mode counts, and re-entering one that was
             // already active changes nothing: the user did not just decide to build
             return;
@@ -399,6 +435,9 @@ public class NaruPlanExtension implements NaruSessionExtension, NaruPlanService 
         // plan tag from starting work on its own, and a human mode switch is exactly
         // that consent.
         if (plans.activePlanId() != null) {
+            if (e != null) {
+                e.dispatch();
+            }
             return;
         }
         List<NaruPlan> unfinished = unfinishedPlans(task.session());
@@ -415,6 +454,9 @@ public class NaruPlanExtension implements NaruSessionExtension, NaruPlanService 
         task.addHistory(NaruMessage.engine( NMsg.ofC(
                 "activated plan %s (%s) since you switched to %s mode",
                 candidate.id(), candidate.goal(), now.name())));
+        if (e != null) {
+            e.dispatch();
+        }
     }
 
     @Override
@@ -429,6 +471,7 @@ public class NaruPlanExtension implements NaruSessionExtension, NaruPlanService 
 
     @Override
     public void load(NaruSession session, NElement state) {
+        this.session = session;
         plans.loadFrom(state);
     }
 
@@ -439,6 +482,15 @@ public class NaruPlanExtension implements NaruSessionExtension, NaruPlanService 
 
     @Override
     public void close() {
+        NaruPlanExecutor e = executor;
+        executor = null;
+        if (e != null) {
+            e.shutdown();
+        }
+        if (managerListener != null) {
+            plans.removeChangeListener(managerListener);
+            managerListener = null;
+        }
         plans.clear();
     }
 }

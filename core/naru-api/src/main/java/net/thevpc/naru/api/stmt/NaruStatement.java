@@ -41,6 +41,7 @@ public abstract class NaruStatement implements NToElement, NCopiable, Cloneable 
         GOTO,
         CALL,
         RETURN,
+        INPUT,
     }
 
     public NaruStatement() {

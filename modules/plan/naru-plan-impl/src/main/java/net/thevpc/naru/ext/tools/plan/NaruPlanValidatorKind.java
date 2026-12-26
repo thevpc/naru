@@ -7,9 +7,9 @@ import net.thevpc.nuts.util.NOptional;
  * The gate that must pass before an item's work is accepted as {@link
  * NaruPlanItemStatus#DONE}.
  *
- * <p>Execution of these validators is not part of the plan model; the model only
- * records which kind was requested and whether it passed, so that a plan can be
- * reloaded and audited without re-running any model call.
+ * <p>The kind is part of the plan graph; the dispatcher ({@code NaruPlanExecutor})
+ * runs the corresponding validator task and records its verdict through the
+ * manager, so a plan can be reloaded and audited without re-running the gate.
  */
 public enum NaruPlanValidatorKind {
     /**
@@ -17,14 +17,13 @@ public enum NaruPlanValidatorKind {
      */
     NONE,
     /**
-     * A second model judges the item's output. Requires a distinct model from the
-     * executor, otherwise the item is reviewing its own work.
+     * A separate review task asks a model to approve or reject the item's output.
      */
     MODEL_REVIEW,
     /**
-     * A human approves the item before it is accepted. Implemented with
-     * {@code NaruTask.requestInput(..)}, which the readline thread services for
-     * background tasks, so it does not require the item to be foreground.
+     * A human approves the item before it is accepted. Implemented with a task
+     * parked on the session's input channel via the {@code /input} statement, so it
+     * works for background plan items without requiring them to be foreground.
      */
     USER_APPROVAL;
 

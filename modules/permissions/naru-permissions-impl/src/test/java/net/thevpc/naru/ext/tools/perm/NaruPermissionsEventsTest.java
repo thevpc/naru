@@ -5,12 +5,16 @@ import net.thevpc.naru.api.access.NaruAction;
 import net.thevpc.naru.api.access.NaruPermissionRule;
 import net.thevpc.naru.api.access.NaruResource;
 import net.thevpc.naru.api.access.NaruResourceType;
+import net.thevpc.naru.api.scheduler.NaruEvent;
+import net.thevpc.naru.api.scheduler.NaruEventTargets;
+import net.thevpc.naru.api.scheduler.NaruRetentionPolicies;
 import net.thevpc.naru.impl.engine.NaruSessionImpl;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.elem.NElement;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -103,6 +107,73 @@ public class NaruPermissionsEventsTest {
                 "a denied check must append perm.denied with the responsible rule");
         assertTrue(ext.recentDenials().stream().anyMatch(d -> "echo".equals(d.locator())
                 && "deny-echo".equals(d.ruleId())));
+    }
+
+    @Test
+    public void grantWithTtlIsRevokedAfterTheDelayUnlessReplaced() throws Exception {
+        NaruSessionImpl s = sessionWithExtension();
+        s.fireEvent(NaruPermissionsEvents.GRANT, Map.of(
+                "id", NElement.of("temp-allow"),
+                "type", NElement.of("tool"),
+                "pattern", NElement.of("echo_tool"),
+                "effect", NElement.of("allow"),
+                "ttlMs", NElement.of(120L)));
+        assertTrue(s.accessPolicy().rule("temp-allow").isPresent());
+        assertTrue(await(() -> s.accessPolicy().rule("temp-allow").isEmpty(), 3000),
+                "a temporary grant must expire after ttlMs");
+
+        s.fireEvent(NaruPermissionsEvents.GRANT, Map.of(
+                "id", NElement.of("kept-allow"),
+                "type", NElement.of("tool"),
+                "pattern", NElement.of("echo_tool"),
+                "effect", NElement.of("allow"),
+                "ttlMs", NElement.of(120L)));
+        // replacing the same id before expiry must not let the old timer remove the new rule
+        s.fireEvent(NaruPermissionsEvents.GRANT, Map.of(
+                "id", NElement.of("kept-allow"),
+                "type", NElement.of("tool"),
+                "pattern", NElement.of("keep_tool"),
+                "effect", NElement.of("allow")));
+        Thread.sleep(250);
+        assertTrue(s.accessPolicy().rule("kept-allow").isPresent(),
+                "an expired timer must not revoke a rule that replaced the temporary one");
+    }
+
+    @Test
+    public void taskTerminatedEventDropsEphemeralSpawnRules() {
+        NaruSessionImpl s = sessionWithExtension();
+        s.accessPolicy().putRule(new NaruPermissionRule()
+                .id(NaruPermissionsExtension.SOURCE_SPAWN_PREFIX + 404)
+                .resourceType(NaruResourceType.TOOL)
+                .patterns("echo")
+                .effect(NaruAccessEffect.DENY)
+                .source(NaruPermissionsExtension.SOURCE_SPAWN_PREFIX + 404));
+        assertTrue(s.accessPolicy().rule(NaruPermissionsExtension.SOURCE_SPAWN_PREFIX + 404).isPresent());
+
+        s.eventLog().append(new NaruEvent(
+                NaruEvent.TASK_TERMINATED,
+                Map.of("status", NElement.ofString("KILLED"), "name", NElement.ofString("child")),
+                404, -1, Instant.now(), NaruEventTargets.ofEveryone(),
+                NaruRetentionPolicies.ofDefault()));
+
+        assertTrue(s.accessPolicy().rule(NaruPermissionsExtension.SOURCE_SPAWN_PREFIX + 404).isEmpty(),
+                "TASK_TERMINATED is a second teardown path for per-spawn rules");
+    }
+
+    private static boolean await(java.util.function.BooleanSupplier condition, long millis) {
+        long deadline = System.currentTimeMillis() + millis;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return condition.getAsBoolean();
     }
 
     @Test
