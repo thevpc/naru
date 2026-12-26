@@ -55,9 +55,11 @@ registration form.
 
 ---
 
-## Track B — desktop UX refresh closure
+## Track B — desktop UX refresh closure (completed 2026-12-26)
 
 Source: `documentation/plans/desktop-ux-refresh.md` (§12 decisions and Phases 0–4).
+**Closed:** decisions recorded, tokens/theme, chrome/rail, transcript/composer, settings/dialogs
+and accessibility/hygiene pass landed; see `documentation/done/desktop-ux-refresh.md`.
 
 ### Gate B0 — decisions
 
@@ -121,7 +123,7 @@ Source: `documentation/thinking-control-mapping.md` rows marked **unverified**.
 ## Closure checklist
 
 - [ ] Track A merged with tests and user-guide parameter tables updated.
-- [ ] Gate B0 decisions recorded; Track B implementation and visual evidence complete.
+- [x] Gate B0 decisions recorded; Track B implementation and visual evidence complete (2026-12-26).
 - [ ] Track C rows verified or explicitly left unverified with blocker reasons.
 - [ ] `README.md` post-v1 checklist updated; each completed track has a report under
       `documentation/done/`.

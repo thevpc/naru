@@ -20,6 +20,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.util.function.Consumer;
 
 /** A selectable, role-aware chat row capable of hosting typed interactive message parts. */
@@ -48,26 +49,27 @@ public final class ChatMessageCard extends JPanel {
         NaruRole role = this.message.getRole();
         // No emoji in the caption: it is a label, and the gutter stripe already says who is
         // speaking by the hue it borrows from that caption.
-        String speaker = role == NaruRole.user ? "YOU"
-                : role == NaruRole.tool ? "TOOL · " + nonBlank(this.message.getToolName(), "call")
-                : role == NaruRole.summary ? "SUMMARY"
-                : role == NaruRole.system ? "NOTICE" : "NARU";
-        Color accent = role == NaruRole.user ? new Color(59, 130, 246)
-                : role == NaruRole.tool ? new Color(139, 92, 246)
-                : role == NaruRole.system ? new Color(245, 158, 11) : UiPalette.LIVE;
+        String speaker = role == NaruRole.user ? "You"
+                : role == NaruRole.tool ? "Tool · " + nonBlank(this.message.getToolName(), "call")
+                : role == NaruRole.summary ? "Summary"
+                : role == NaruRole.system ? "Notice" : "NARU";
+        Color accent = role == NaruRole.user ? UiTheme.accent()
+                : role == NaruRole.tool ? UiTheme.textFaint()
+                : role == NaruRole.system ? UiTheme.warning()
+                : role == NaruRole.summary ? UiTheme.textMuted() : null;
         // A message's level/intent also carries meaning: a warning or a failure must not be
         // painted in the ordinary role hue, or the reader cannot tell it apart from prose.
         java.util.logging.Level lvl = level();
         if (lvl != null) {
             if (lvl.intValue() >= java.util.logging.Level.SEVERE.intValue()) {
-                accent = UiPalette.ATTENTION;
+                accent = UiTheme.danger();
             } else if (lvl.intValue() >= java.util.logging.Level.WARNING.intValue()) {
-                accent = UiPalette.PENDING;
+                accent = UiTheme.warning();
             }
         }
         this.stripe = accent;
-        // Only a tool transcript is a wall of fixed-width data worth setting off from the prose.
-        this.tinted = role == NaruRole.tool;
+        // Only a user prompt is a tinted block; assistant prose is the document on the canvas.
+        this.tinted = role == NaruRole.user;
 
         setOpaque(false);
         setBorder(TranscriptLayer.border());
@@ -75,9 +77,15 @@ public final class ChatMessageCard extends JPanel {
         JPanel heading = new JPanel(new BorderLayout());
         heading.setOpaque(false);
 
+        IconFactory.Kind iconKind = role == NaruRole.user ? IconFactory.Kind.USER
+                : role == NaruRole.tool ? IconFactory.Kind.TOOL
+                : role == NaruRole.system || role == NaruRole.summary ? IconFactory.Kind.NOTICE
+                : IconFactory.Kind.ASSISTANT;
         JLabel who = new JLabel(speaker);
-        UiFonts.apply(who, UiFonts.CAPTION, java.awt.Font.BOLD);
-        who.setForeground(UiPalette.readable(accent));
+        who.setIcon(IconFactory.of(iconKind));
+        who.setIconTextGap(UiTheme.SPACE_1);
+        UiFonts.apply(who, UiFonts.CAPTION, Font.BOLD);
+        who.setForeground(accent == null ? UiTheme.textMuted() : UiPalette.readable(accent));
         heading.add(who, BorderLayout.WEST);
 
         String textToCopy = MsgText.plain(this.message.getFilteredContent());

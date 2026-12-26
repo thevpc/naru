@@ -146,7 +146,7 @@ class PlanPaneTest {
                 "both registered plans offer add-an-item, active or not");
         assertEquals(2, onEdtReturn(() -> findButtons(pane, "×", "Remove this item")).size(),
                 "only the open plan's items are drawn; the running item carries no remove control");
-        assertEquals(2, onEdtReturn(() -> findButtons(pane, "🗑")).size(),
+        assertEquals(2, onEdtReturn(() -> findButtonsByTip(pane, "Delete this plan")).size(),
                 "every registered plan can be deleted from its row");
         assertEquals(2, onEdtReturn(() -> findButtons(pane, "✎", "Rename this plan")).size(),
                 "every registered plan can be renamed and re-described from its row");
@@ -183,7 +183,7 @@ class PlanPaneTest {
 
     @Test
     void deletingAPlanIsOneWriteNamingTheWholePlan() throws Exception {
-        List<JButton> delete = onEdtReturn(() -> findButtons(pane, "🗑"));
+        List<JButton> delete = onEdtReturn(() -> findButtonsByTip(pane, "Delete this plan"));
         onEdt(() -> delete.get(0).doClick());
         assertEquals(List.of("delete active-plan"), writes);
     }
@@ -773,6 +773,13 @@ class PlanPaneTest {
         collect(root, JButton.class, b -> glyph.equals(b.getText())
                 && (tipFragment == null || (b.getToolTipText() != null
                 && b.getToolTipText().startsWith(tipFragment))), out);
+        return out;
+    }
+
+    private static List<JButton> findButtonsByTip(Container root, String tipFragment) {
+        List<JButton> out = new ArrayList<>();
+        collect(root, JButton.class, b -> b.getToolTipText() != null
+                && b.getToolTipText().startsWith(tipFragment), out);
         return out;
     }
 

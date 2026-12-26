@@ -20,6 +20,7 @@ package net.thevpc.naru.desktop.util;
  */
 import net.thevpc.naru.desktop.render.TextHtml;
 import net.thevpc.naru.desktop.ui.UiPalette;
+import net.thevpc.naru.desktop.ui.UiTheme;
 import net.thevpc.nuts.text.NText;
 import net.thevpc.nuts.text.NTextAnchor;
 import net.thevpc.nuts.text.NTextCode;
@@ -319,30 +320,25 @@ public final class MsgText {
         return css.toString();
     }
 
-    private static final Color[] ANSI = new Color[] {
-            new Color(0x00,0x00,0x00), new Color(0xCD,0x00,0x00), new Color(0x00,0xCD,0x00),
-            new Color(0xCD,0xCD,0x00), new Color(0x00,0x00,0xEE), new Color(0xCD,0x00,0xCD),
-            new Color(0x00,0xCD,0xCD), new Color(0xE5,0xE5,0xE5), new Color(0x7F,0x7F,0x7F),
-            new Color(0xFF,0x00,0x00), new Color(0x00,0xFF,0x00), new Color(0xFF,0xFF,0x00),
-            new Color(0x5C,0x5C,0xFF), new Color(0xFF,0x00,0xFF), new Color(0x00,0xFF,0xFF),
-            new Color(0xFF,0xFF,0xFF)
-    };
 
     private static Color colorFor(NTextStyle style) {
         NTextStyleType type = style.type();
         int v = style.variant();
         return switch (type) {
-            case PRIMARY, INFO -> UiPalette.accent();
-            case SECONDARY, CONFIG, COMMENTS, PALE -> UiPalette.muted();
-            case SUCCESS -> new Color(0x10, 0xB9, 0x81);
-            case WARN -> new Color(0xF5, 0x9E, 0x0B);
-            case ERROR, FAIL, DANGER -> new Color(0xEF, 0x44, 0x44);
-            case STRING -> new Color(0xF0, 0xA3, 0x6F);
-            case NUMBER -> new Color(0x6C, 0xD3, 0xC0);
-            case PATH -> new Color(0x9C, 0xDC, 0xFE);
-            case KEYWORD -> new Color(0xC7, 0x92, 0xEA);
-            case FORE_COLOR -> (v >= 0 && v < ANSI.length) ? ANSI[v] : null;
-            case FORE_TRUE_COLOR -> (v >= 0 && v <= 0xFFFFFF) ? new Color(v) : null;
+            case PRIMARY, INFO -> UiTheme.accent();
+            case SECONDARY, CONFIG, COMMENTS, PALE -> UiTheme.textMuted();
+            case SUCCESS -> UiTheme.success();
+            case WARN -> UiTheme.warning();
+            case ERROR, FAIL, DANGER -> UiTheme.danger();
+            case STRING -> UiTheme.syntaxString();
+            case NUMBER -> UiTheme.syntaxNumber();
+            case PATH -> UiTheme.syntaxPath();
+            case KEYWORD -> UiTheme.syntaxOptionValue();
+            case FORE_COLOR -> {
+                Color[] ansi = UiTheme.ansiPalette();
+                yield (v >= 0 && v < ansi.length) ? ansi[v] : null;
+            }
+            case FORE_TRUE_COLOR -> (v >= 0 && v <= 0xFFFFFF) ? UiTheme.rgb(v) : null;
             default -> null;
         };
     }

@@ -130,10 +130,11 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
                 ? new javax.swing.JComboBox<>(new String[]{LEVEL_INFO, LEVEL_DEBUG, LEVEL_ALL}) : null;
         this.markdown = new MarkdownRenderer(this::htmlArrived);
         cards.setLayout(new BoxLayout(cards, BoxLayout.Y_AXIS));
-        cards.setBorder(BorderFactory.createEmptyBorder(6, 8, 2, 8));
-        cards.setBackground(javax.swing.UIManager.getColor("List.background"));
+        cards.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_1, UiTheme.SPACE_2,
+                UiTheme.SPACE_1, UiTheme.SPACE_2));
+        cards.setBackground(UiTheme.canvas());
         if (showChatMessages) {
-            cards.emptyHint = "No messages yet.\nType below to start, or / for commands.";
+            cards.emptyHint = "No messages yet.\nType below to start, or press / for commands.";
         }
         internalEvents.setToolTipText(showChatMessages
                 ? "Show engine activity between messages at the chosen level. Debug and All include it automatically."
@@ -211,6 +212,13 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
         // Message cards always wrap at the panel width; horizontal overflow is hosted by the
         // message items themselves, and only those that explicitly ask for it.
         scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.getViewport().addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override
+            public void componentResized(java.awt.event.ComponentEvent e) {
+                updateTranscriptMeasure();
+            }
+        });
+        updateTranscriptMeasure();
         // Track a deliberate scroll-away so followTail() can be suppressed even if a stale
         // deferred runnable is still queued on the EDT.
         scroll.getVerticalScrollBar().addAdjustmentListener(e -> {
@@ -1055,6 +1063,24 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
         markdown.shutdown();
         partRenderers.close();
     }
+
+    public void refreshThemePalette() {
+        cards.setBackground(UiTheme.canvas());
+        counter.setForeground(UiTheme.textMuted());
+        updateTranscriptMeasure();
+        repaint();
+    }
+
+    /** Keep prose at a readable measure on wide windows; small panes use the whole width. */
+    private void updateTranscriptMeasure() {
+        int width = scroll.getViewport() == null ? 0 : scroll.getViewport().getExtentSize().width;
+        int extra = Math.max(0, (width - UiTheme.TRANSCRIPT_MEASURE) / 2);
+        javax.swing.border.Border wanted = BorderFactory.createEmptyBorder(
+                UiTheme.SPACE_1, UiTheme.SPACE_2 + extra, UiTheme.SPACE_1, UiTheme.SPACE_2 + extra);
+        if (!wanted.equals(cards.getBorder())) {
+            cards.setBorder(wanted);
+        }
+    }
     public void setJumpToPermissions(java.util.function.Consumer<String> jump) { onJumpToPermissions = jump; }
 
     public void setJumpToApproval(java.util.function.Consumer<String> handler) {
@@ -1141,13 +1167,14 @@ public final class TranscriptPane extends JPanel implements TranscriptModel.List
             g2.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
                     java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g2.setFont(getFont());
-            g2.setColor(UiPalette.muted());
+            g2.setColor(UiTheme.textMuted());
             java.awt.FontMetrics fm = g2.getFontMetrics();
             String[] lines = emptyHint.split("\n");
-            int y = (getHeight() - lines.length * fm.getHeight()) / 2 + fm.getAscent();
-            for (String line : lines) {
-                g2.drawString(line, (getWidth() - fm.stringWidth(line)) / 2, y);
-                y += fm.getHeight();
+            int line = Math.max(fm.getHeight(), 18);
+            int y = (getHeight() - lines.length * line) / 2 + fm.getAscent();
+            for (String text : lines) {
+                g2.drawString(text, (getWidth() - fm.stringWidth(text)) / 2, y);
+                y += line;
             }
             g2.dispose();
         }

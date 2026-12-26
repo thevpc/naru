@@ -24,7 +24,13 @@ import net.thevpc.naru.desktop.ui.TextAreas;
 import net.thevpc.naru.desktop.ui.BrandMark;
 import net.thevpc.naru.desktop.ui.HeaderBar;
 import net.thevpc.naru.desktop.ui.HoverTint;
+import net.thevpc.naru.desktop.ui.IconFactory;
 import net.thevpc.naru.desktop.ui.TabGlyphs;
+import net.thevpc.naru.desktop.ui.UiFonts;
+import net.thevpc.naru.desktop.ui.UiTheme;
+import net.thevpc.naru.desktop.ui.ActionButtons;
+import net.thevpc.naru.desktop.ui.HoverFader;
+import net.thevpc.naru.desktop.ui.GroupPresets;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.reflect.NClassLoader;
 
@@ -52,6 +58,9 @@ import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Color;
 import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Cursor;
 import java.awt.event.MouseAdapter;
@@ -137,11 +146,14 @@ public final class MainWindow extends JFrame {
     };
     /** The sessions sidebar, kept so its width can follow the interface size like everything else. */
     private JPanel sessionRailPanel;
+    private JLabel railEmptyLabel;
     /** The cached view of the currently shown session; null on welcome/hibernated previews. */
     private SessionView activeView;
     /** Bumped whenever theme or interface size changes, so cached views know to update their UI. */
     private long appearanceEpoch;
     private final javax.swing.JTextField sessionFilter = new javax.swing.JTextField();
+    private final JLabel projectPill = new JLabel("NARU");
+    private final Runnable themeListener = this::refreshThemePalette;
     private final List<SessionEntry> sessions = new ArrayList<>();
     /**
      * Projects whose saved catalog has already been loaded into the sidebar. The catalog is
@@ -293,10 +305,12 @@ public final class MainWindow extends JFrame {
         installLoadingOverlay();
         installNavigationKeys();
         installResizeSupport();
+        UiTheme.addListener(themeListener);
         addWelcome();
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent e) {
+                UiTheme.removeListener(themeListener);
                 // remember the normal bounds and maximized flag before the frame is disposed
                 NaruDesktop.saveWindowState(windowState());
                 // The window goes away first: the teardown below can take a while (a save stops
@@ -600,6 +614,7 @@ public final class MainWindow extends JFrame {
 
     private JPanel topBar() {
         HeaderBar shell = new HeaderBar(() -> maximized, this::toggleMaximize);
+        shell.setPreferredSize(new java.awt.Dimension(10, UiTheme.TITLE_BAR_HEIGHT));
         JMenuBar menus = HeaderBar.washedMenuBar();
         JMenu file = new JMenu("File");
         JMenuItem newSession = new JMenuItem("New session…");
@@ -629,7 +644,17 @@ public final class MainWindow extends JFrame {
         // can do in it, and the wash under it starts at the mark and fades away from it.
         JPanel leading = new JPanel(new BorderLayout(10, 0));
         leading.setOpaque(false);
-        leading.add(new BrandMark(), BorderLayout.WEST);
+        JPanel identity = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        identity.setOpaque(false);
+        identity.add(new BrandMark());
+        projectPill.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UiTheme.border(), 1, true),
+                BorderFactory.createEmptyBorder(2, 8, 2, 8)));
+        UiFonts.apply(projectPill, UiFonts.CAPTION, Font.PLAIN);
+        projectPill.setForeground(UiTheme.textMuted());
+        projectPill.setToolTipText("Current project");
+        identity.add(projectPill);
+        leading.add(identity, BorderLayout.WEST);
         leading.add(menus, BorderLayout.CENTER);
         shell.add(leading, BorderLayout.WEST);
 
@@ -639,16 +664,20 @@ public final class MainWindow extends JFrame {
         // the settings page, amber for stepping out of the way, green for taking the screen, and
         // the palette's red for the one control that ends the run. They show only while the pointer
         // is on them, so none of them can be mistaken for a session's state dot.
-        HoverTint settings = new HoverTint("⚙", UiPalette.accent(), "Settings");
+        HoverTint settings = new HoverTint(IconFactory.of(IconFactory.Kind.SETTINGS),
+                UiTheme.accent(), "Settings");
         settings.addActionListener(e -> showSettings());
-        HoverTint min = new HoverTint("—", UiPalette.PENDING, "Minimize");
+        HoverTint min = new HoverTint(IconFactory.of(IconFactory.Kind.MINIMIZE),
+                UiTheme.warning(), "Minimize");
         min.addActionListener(e -> setState(ICONIFIED));
-        HoverTint max = new HoverTint("□", UiPalette.LIVE, "Maximize / restore");
+        HoverTint max = new HoverTint(IconFactory.of(IconFactory.Kind.MAXIMIZE),
+                UiTheme.success(), "Maximize / restore");
         max.addActionListener(e -> toggleMaximize());
-        HoverTint quit = new HoverTint("×", UiPalette.ATTENTION, "Close");
+        HoverTint quit = new HoverTint(IconFactory.of(IconFactory.Kind.CLOSE),
+                UiTheme.danger(), "Close");
         quit.addActionListener(e -> dispatchEvent(new WindowEvent(this, WindowEvent.WINDOW_CLOSING)));
-        // the four controls carry one glyph each: a margin-sized box is wide enough at the font the
-        // window was built with and elides the glyph to "…" once the interface size grows
+        // the four controls carry one drawn icon each: a square derived from the font height grows
+        // with the interface size and never elides the glyph to an ellipsis
         net.thevpc.naru.desktop.ui.ActionButtons.glyphSized(settings, min, max, quit);
         for (JButton b : new JButton[]{settings, min, max, quit}) controls.add(b);
         shell.add(controls, BorderLayout.EAST);
@@ -676,13 +705,23 @@ public final class MainWindow extends JFrame {
     private void installLoadingOverlay() {
         loadingPanel = new JPanel(new java.awt.GridBagLayout());
         loadingPanel.setOpaque(true);
-        JPanel card = new JPanel(new BorderLayout(12, 12));
-        card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(javax.swing.UIManager.getColor("Component.borderColor")),
-                BorderFactory.createEmptyBorder(16, 20, 16, 20)));
+        loadingPanel.setBackground(UiTheme.canvas());
+        JPanel card = new JPanel(new BorderLayout(UiTheme.SPACE_3, UiTheme.SPACE_3));
+        card.setBackground(UiTheme.surface());
+        card.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UiTheme.border(), 1, true),
+                BorderFactory.createEmptyBorder(UiTheme.SPACE_4, UiTheme.SPACE_4,
+                        UiTheme.SPACE_4, UiTheme.SPACE_4)));
         loadingLabel = new JLabel("Loading…");
-        JProgressBar progress = new JProgressBar(); progress.setIndeterminate(true); progress.setPreferredSize(new java.awt.Dimension(240, 8));
-        card.add(loadingLabel, BorderLayout.NORTH); card.add(progress, BorderLayout.CENTER);
-        loadingPanel.add(card); loadingPanel.setVisible(false); setGlassPane(loadingPanel);
+        loadingLabel.setForeground(UiTheme.text());
+        JProgressBar progress = new JProgressBar();
+        progress.setIndeterminate(true);
+        progress.setPreferredSize(new java.awt.Dimension(240, 8));
+        card.add(loadingLabel, BorderLayout.NORTH);
+        card.add(progress, BorderLayout.CENTER);
+        loadingPanel.add(card);
+        loadingPanel.setVisible(false);
+        setGlassPane(loadingPanel);
     }
 
     private void showLoading(String message) { loadingLabel.setText(message); refreshLoadingPalette(); loadingPanel.setVisible(true); }
@@ -739,16 +778,16 @@ public final class MainWindow extends JFrame {
         }
     }
 
-    /** The sessions sidebar's width for the current interface size. */
+    /** The sessions sidebar's width for the current interface size (240 px at 100%). */
     private int railWidth() {
         java.awt.Font f = sessionList == null ? null : sessionList.getFont();
         if (f == null) f = getFont();
-        if (f == null) return 220;
+        if (f == null) return UiTheme.RAIL_WIDTH;
         java.awt.FontMetrics fm = sessionList != null
                 ? sessionList.getFontMetrics(f)
                 : getFontMetrics(f);
-        if (fm == null) return 220;
-        return Math.max(fm.getHeight() * 11, (int) Math.round(fm.stringWidth("Sessions") * 2.6) + 40);
+        if (fm == null) return UiTheme.RAIL_WIDTH;
+        return Math.max(UiTheme.RAIL_WIDTH, fm.getHeight() * 13);
     }
 
     /** Reapply the active look-and-feel to UI pieces that use custom renderers or a glass pane. */
@@ -759,19 +798,35 @@ public final class MainWindow extends JFrame {
 
     private void refreshActiveThemePalette() {
         TextAreas.refreshThemeColors(getContentPane());
-        java.awt.Color surface = javax.swing.UIManager.getColor("Panel.background");
-        if (surface != null) { center.setBackground(surface); loadingPanel.setBackground(surface); }
+        center.setBackground(UiTheme.canvas());
+        loadingPanel.setBackground(UiTheme.canvas());
+        if (projectPill != null) {
+            projectPill.setForeground(UiTheme.textMuted());
+            projectPill.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(UiTheme.border(), 1, true),
+                    BorderFactory.createEmptyBorder(2, 8, 2, 8)));
+        }
+        if (sessionRailPanel != null) {
+            sessionRailPanel.setBackground(UiTheme.surface());
+            sessionRailPanel.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, UiTheme.border()));
+        }
         if (sessionList != null) {
             sessionList.updateUI();
-            java.awt.Color listBg = javax.swing.UIManager.getColor("List.background");
-            if (listBg != null) sessionList.setBackground(listBg);
+            sessionList.setBackground(UiTheme.surface());
+            sessionList.setForeground(UiTheme.text());
         }
         if (sessionFilter != null) {
             sessionFilter.updateUI();
-            java.awt.Color fieldBg = javax.swing.UIManager.getColor("TextField.background");
-            if (fieldBg != null) sessionFilter.setBackground(fieldBg);
+            sessionFilter.setBackground(UiTheme.surfaceSunken());
+            sessionFilter.setForeground(UiTheme.text());
+            sessionFilter.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(UiTheme.border(), 1, true),
+                    BorderFactory.createEmptyBorder(4, 8, 4, 8)));
         }
         applySessionRowHeight();
+        if (statusBar != null) statusBar.refreshThemePalette();
+        if (transcript != null) transcript.refreshThemePalette();
+        if (sessionLogPane != null) sessionLogPane.refreshThemePalette();
         if (input != null) input.refreshThemePalette();
         if (taskPane != null) taskPane.refreshThemePalette();
         refreshLoadingPalette();
@@ -779,12 +834,10 @@ public final class MainWindow extends JFrame {
     }
 
     private void refreshLoadingPalette() {
-        java.awt.Color surface = javax.swing.UIManager.getColor("Panel.background");
-        java.awt.Color text = javax.swing.UIManager.getColor("Label.foreground");
-        java.awt.Color accent = javax.swing.UIManager.getColor("Component.accentColor");
-        if (surface != null) { loadingPanel.setBackground(surface); }
-        if (text != null) loadingLabel.setForeground(text);
-        if (accent != null) javax.swing.UIManager.put("ProgressBar.foreground", accent);
+        loadingPanel.setBackground(UiTheme.canvas());
+        loadingLabel.setForeground(UiTheme.text());
+        javax.swing.UIManager.put("ProgressBar.foreground", UiTheme.accent());
+        javax.swing.UIManager.put("ProgressBar.background", UiTheme.surfaceSunken());
     }
 
     private void installNavigationKeys() {
@@ -792,6 +845,8 @@ public final class MainWindow extends JFrame {
         javax.swing.ActionMap actions = getRootPane().getActionMap();
         inputMap.put(javax.swing.KeyStroke.getKeyStroke("control L"), "focus-composer");
         actions.put("focus-composer", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { if (input != null) input.focusInput(); } });
+        inputMap.put(javax.swing.KeyStroke.getKeyStroke("control N"), "new-session");
+        actions.put("new-session", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { createSession(); } });
         inputMap.put(javax.swing.KeyStroke.getKeyStroke("control shift F"), "focus-session-filter");
         actions.put("focus-session-filter", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { sessionFilter.requestFocusInWindow(); sessionFilter.selectAll(); } });
         inputMap.put(javax.swing.KeyStroke.getKeyStroke("F6"), "cycle-workspace-focus");
@@ -1009,6 +1064,7 @@ public final class MainWindow extends JFrame {
     /** Load durable rows without building or starting a session. */
     public void loadProjectCatalog(NPath dir) {
         projectDirectory = dir.toAbsolute();
+        updateProjectPill(projectDirectory);
         NaruDesktop.rememberProject(projectDirectory);
         catalogLoadedProjects.add(projectDirectory.toString());
         showLoading("Loading saved sessions…");
@@ -1739,59 +1795,54 @@ public final class MainWindow extends JFrame {
 
     private void addWelcome() {
         JPanel p = new JPanel(new java.awt.GridBagLayout());
-        JPanel card = new JPanel(new BorderLayout(0, 16)) {
+        JPanel card = new JPanel(new BorderLayout(UiTheme.SPACE_1, UiTheme.SPACE_4)) {
             @Override
             protected void paintComponent(java.awt.Graphics g) {
                 java.awt.Graphics2D g2 = (java.awt.Graphics2D) g.create();
                 g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
-                Color bg = javax.swing.UIManager.getColor("TextArea.background");
-                if (bg == null) bg = getBackground();
-                g2.setColor(bg);
-                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
-                Color border = javax.swing.UIManager.getColor("Component.borderColor");
-                if (border != null) {
-                    g2.setColor(border);
-                    g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 16, 16);
-                }
+                g2.setColor(UiTheme.surface());
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), UiTheme.RADIUS_PANEL, UiTheme.RADIUS_PANEL);
+                g2.setColor(UiTheme.border());
+                g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, UiTheme.RADIUS_PANEL, UiTheme.RADIUS_PANEL);
                 g2.dispose();
                 super.paintComponent(g);
             }
         };
         card.setOpaque(false);
-        card.setBorder(BorderFactory.createEmptyBorder(28, 36, 28, 36));
+        card.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_6, UiTheme.SPACE_6,
+                UiTheme.SPACE_6, UiTheme.SPACE_6));
 
         // The card sizes from its content instead of a fixed box: a hard-coded preferred size
         // clipped this text as soon as a HiDPI laptop or a font scale above 100% made it taller
         // than the box. Swing's HTML engine only wraps a block that declares a width, so the
         // paragraphs say how wide they are and the card grows around them.
         int textWidth = 380;
-        JLabel desc = new JLabel("<html><div style='width:" + textWidth + "px;line-height:1.5;color:#6B7280;'>"
+        JLabel desc = new JLabel("<html><div style='width:" + textWidth + "px;line-height:1.5;color:"
+                + UiPalette.css(UiTheme.textMuted()) + ";'>"
                 + "A high-performance desktop and terminal environment for agentic coding, "
                 + "multi-agent coordination, and local &amp; cloud AI workflows.<br><br>"
-                + "Get started by launching a new interactive session or choosing an existing one from the sidebar."
+                + "Get started by creating a new session or choosing an existing one from the sidebar."
                 + "</div></html>");
-        net.thevpc.naru.desktop.ui.UiFonts.apply(desc, net.thevpc.naru.desktop.ui.UiFonts.BODY,
-                java.awt.Font.PLAIN);
-        JLabel title = new JLabel("✨ Welcome to NARU");
-        net.thevpc.naru.desktop.ui.UiFonts.apply(title, net.thevpc.naru.desktop.ui.UiFonts.SUBTITLE,
-                java.awt.Font.BOLD);
-        Color accent = javax.swing.UIManager.getColor("Component.accentColor");
-        if (accent != null) title.setForeground(accent);
+        UiFonts.apply(desc, UiFonts.BODY, Font.PLAIN);
+        JLabel title = new JLabel("Welcome to NARU");
+        UiFonts.apply(title, UiFonts.TITLE, Font.BOLD);
+        title.setForeground(UiTheme.accent());
 
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, UiTheme.SPACE_2, 0));
         actions.setOpaque(false);
-        JButton create = new JButton("＋ New Session");
-        net.thevpc.naru.desktop.ui.UiFonts.apply(create, net.thevpc.naru.desktop.ui.UiFonts.BODY,
-                java.awt.Font.BOLD);
+        JButton create = new JButton("New session", IconFactory.of(IconFactory.Kind.PLUS));
+        UiFonts.apply(create, UiFonts.BODY, Font.BOLD);
         create.putClientProperty("JButton.buttonType", "roundRect");
+        create.getAccessibleContext().setAccessibleName("New session");
         create.addActionListener(e -> createSession());
 
-        JButton settings = new JButton("⚙ Settings");
+        JButton settings = new JButton("Settings", IconFactory.of(IconFactory.Kind.SETTINGS));
         settings.putClientProperty("JButton.buttonType", "roundRect");
+        settings.getAccessibleContext().setAccessibleName("Settings");
         settings.addActionListener(e -> showSettings());
 
         // When the rail already has group rows, each carries a plus that starts a session in
-        // exactly the group clicked; a second generic New Session button here would be a door
+        // exactly the group clicked; a second generic New session button here would be a door
         // that cannot say where the session goes. A bare workspace keeps this as its only door.
         welcomeNewSession = create;
         create.setVisible(!hasGroupNewSessionDoor());
@@ -1799,8 +1850,9 @@ public final class MainWindow extends JFrame {
         actions.add(settings);
 
         JLabel tip = new JLabel("<html><div style='width:" + textWidth + "px;font-size:"
-                + net.thevpc.naru.desktop.ui.UiFonts.pointSize(net.thevpc.naru.desktop.ui.UiFonts.CAPTION)
-                + "pt;color:#9CA3AF;'>Shortcuts: <b>Ctrl+L</b> Focus input · <b>Ctrl+,</b> Settings · <b>F6</b> Cycle panes</div></html>");
+                + UiFonts.pointSize(UiFonts.CAPTION) + "pt;color:" + UiPalette.css(UiTheme.textMuted())
+                + ";'>Shortcuts: <b>Ctrl+L</b> Focus composer · <b>Ctrl+N</b> New session · "
+                + "<b>Ctrl+,</b> Settings · <b>F6</b> Cycle panes</div></html>");
 
         JPanel bottom = new JPanel(new BorderLayout(0, 12));
         bottom.setOpaque(false);
@@ -1845,6 +1897,25 @@ public final class MainWindow extends JFrame {
                 ? new TurnApiHost() : new InteractionHost();
     }
 
+    private void updateProjectPill(NPath dir) {
+        if (projectPill == null) {
+            return;
+        }
+        String text = "NARU";
+        String tip = "No project open";
+        if (dir != null) {
+            NPath absolute = dir.toAbsolute();
+            String full = absolute.toString();
+            int slash = Math.max(full.lastIndexOf('/'), full.lastIndexOf('\\'));
+            String name = slash >= 0 && slash < full.length() - 1
+                    ? full.substring(slash + 1) : full;
+            text = name.isBlank() ? full : name;
+            tip = full;
+        }
+        projectPill.setText(text);
+        projectPill.setToolTipText(tip);
+    }
+
     /** Execute the window-close path when a directive (for example {@code /exit}) asks to leave. */
     private void requestExit() {
         if (isDisplayable()) {
@@ -1876,6 +1947,7 @@ public final class MainWindow extends JFrame {
      */
     private void openProject(NPath dir, String restoreId, net.thevpc.naru.api.store.NaruSessionScope restoreScope,
                              boolean selectOnCreate, String projectId) {
+        updateProjectPill(dir);
         SwingUtilities.invokeLater(() -> {
             host = newSessionHost();
             // the queue drains from the first frame, so whatever the engine writes while the
@@ -2015,6 +2087,10 @@ public final class MainWindow extends JFrame {
         if (keep != null) {
             int index = replacement.indexOf(keep);
             if (index >= 0) sessionList.setSelectedIndex(index);
+        }
+        if (railEmptyLabel != null) {
+            railEmptyLabel.setVisible(sessionRows.isEmpty());
+            railEmptyLabel.getParent().revalidate();
         }
         refreshWelcomeNewSessionDoor();
     }
@@ -2471,45 +2547,30 @@ public final class MainWindow extends JFrame {
     private JPanel sessionRail(TaskPane tasks) {
         JPanel rail = new JPanel(new BorderLayout());
         sessionRailPanel = rail;
+        rail.setBackground(UiTheme.surface());
         rail.setPreferredSize(new java.awt.Dimension(railWidth(), 100));
-        Color borderColor = javax.swing.UIManager.getColor("Component.borderColor");
-        rail.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, borderColor != null ? borderColor : new Color(210, 215, 225)));
+        rail.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, UiTheme.border()));
         JPanel sessionHeader = new JPanel(new BorderLayout());
+        sessionHeader.setOpaque(false);
         JLabel sessionTitle = new JLabel("Sessions");
-        net.thevpc.naru.desktop.ui.UiFonts.apply(sessionTitle, net.thevpc.naru.desktop.ui.UiFonts.HEADING,
-                java.awt.Font.BOLD);
-        sessionTitle.setBorder(BorderFactory.createEmptyBorder(5, 8, 5, 0));
+        UiFonts.apply(sessionTitle, UiFonts.HEADING, Font.BOLD);
+        sessionTitle.setForeground(UiTheme.text());
+        sessionTitle.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_1, UiTheme.SPACE_2,
+                UiTheme.SPACE_1, 0));
         sessionHeader.add(sessionTitle, BorderLayout.WEST);
         JPanel sessionActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-        // Two glyph buttons of one kind. They used to be a flat tool-bar arrow beside a rounded
-        // pill, which read as two different classes of control for two actions of the same class;
-        // "▶" is also the glyph the closed-session preview already uses for opening.
-        JButton open = new JButton("▶");
-        open.setFocusable(false);
-        open.setToolTipText("Open the selected session");
-        open.getAccessibleContext().setAccessibleName("Open selected session");
-        open.putClientProperty("JButton.buttonType", "toolBarButton");
-        net.thevpc.naru.desktop.ui.ActionButtons.glyphSized(open);
-        open.addActionListener(e -> { SessionEntry selected = sessionList.getSelectedValue(); if (selected != null) activateSession(selected); });
-        // No new-session button here: a session is created in a group, so its door is the plus
-        // painted on that group's row. The rail keeps the two actions that are about the picked
-        // row rather than about a group.
-        // Group management lives beside the session buttons, not only in the right-click
-        // menu: a fresh workspace has a header to right-click only once it is grouped, and
-        // one button carries new/rename/delete instead of three glyphs crowding the header.
-        JButton groups = new JButton("⊞");
-        groups.setFocusable(false);
-        groups.setToolTipText("Groups — new, rename, settings, delete");
-        groups.getAccessibleContext().setAccessibleName("Groups");
-        groups.putClientProperty("JButton.buttonType", "toolBarButton");
-        net.thevpc.naru.desktop.ui.ActionButtons.glyphSized(groups);
+        sessionActions.setOpaque(false);
+        JButton newSession = iconButton(IconFactory.Kind.PLUS, "New session (Ctrl+N)");
+        newSession.addActionListener(e -> createSession());
+        JButton groups = iconButton(IconFactory.Kind.GROUPS, "Groups — new, rename, settings, delete");
         groups.addActionListener(e -> showGroupMenuAt(groups));
-        sessionActions.add(open);
+        sessionActions.add(newSession);
         sessionActions.add(groups);
         sessionHeader.add(sessionActions, BorderLayout.EAST);
         if (!sessionFilterBound) {
             sessionFilterBound = true;
-            sessionFilter.putClientProperty("JTextField.placeholderText", "Filter sessions…");
+            sessionFilter.putClientProperty("JTextField.placeholderText", "Search sessions…");
+            sessionFilter.getAccessibleContext().setAccessibleName("Search sessions");
             sessionFilter.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
                 public void insertUpdate(javax.swing.event.DocumentEvent e) { rebuildSessionList(); }
                 public void removeUpdate(javax.swing.event.DocumentEvent e) { rebuildSessionList(); }
@@ -2571,99 +2632,43 @@ public final class MainWindow extends JFrame {
                 return true;
             }
         });
-        sessionList.setCellRenderer((list, value, index, selected, focus) -> {
-            if (value.isGroup()) {
-                // a section label, not a session: no dot, no state, no dates, and it
-                // never borrows the selection hue — painting a picked project looked like
-                // a picked session
-                JLabel head = new JLabel("<html><span style='color:" + UiPalette.css(UiPalette.muted()) + ";'>"
-                        + groupTitleHtml(value) + "</span></html>");
-                head.setOpaque(false);
-                head.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 4));
-                boolean hoveredRow = Integer.valueOf(index).equals(list.getClientProperty("naru.hoverRow"));
-                JPanel row = new JPanel(new BorderLayout());
-                row.setOpaque(true);
-                // a header is clicked to fold it, so it answers the pointer the way a button does;
-                // it never takes the selection hue, which belongs to sessions
-                row.setBackground(hoveredRow
-                        ? UiPalette.mix(list.getBackground(), UiPalette.muted(),
-                        0.14f * net.thevpc.naru.desktop.ui.HoverFader.level(list))
-                        : list.getBackground());
-                // air above every group but the first, so groups read as sections rather than rows
-                int gap = index == 0 ? 0 : 6;
-                row.setBorder(BorderFactory.createEmptyBorder(gap, 0, 0, 0));
-                row.setPreferredSize(new java.awt.Dimension(1, groupRowHeight + gap));
-                row.add(head, BorderLayout.CENTER);
-                if (!value.header.unknown()) {
-                    // The group's two doors, each in a band the hit-test reads the same way:
-                    // which project a session is born into is decided by the row the plus was
-                    // clicked on, not guessed afterwards, and the gear opens that group's own
-                    // icon, colour and description.
-                    boolean hovered = Integer.valueOf(index)
-                            .equals(list.getClientProperty("naru.hoverRow"));
-                    java.awt.Color actionColor = hovered
-                            ? UiPalette.readable(UiPalette.accent()) : UiPalette.muted();
-                    JPanel actions = new JPanel(new java.awt.GridLayout(1, 2));
-                    actions.setOpaque(false);
-                    JLabel gear = new JLabel("⚙", javax.swing.SwingConstants.CENTER);
-                    JLabel plus = new JLabel("＋", javax.swing.SwingConstants.CENTER);
-                    for (JLabel chip : new JLabel[]{gear, plus}) {
-                        chip.setOpaque(false);
-                        chip.setForeground(actionColor);
-                        chip.setPreferredSize(new java.awt.Dimension(GROUP_ACTION_BAND, 1));
-                    }
-                    actions.add(gear);
-                    actions.add(plus);
-                    row.add(actions, BorderLayout.EAST);
-                }
-                return row;
-            }
-            String dates = value.recency();
-            String state = value.stateLabel();
-            // one dot in the state's hue, the same hue the title row uses for the session being read:
-            // the mark glyph used to change shape per state, which was a second vocabulary for the
-            // thing the word beside it already spelled out
-            String mark = "●";
-            // The date and the state pill are painted with fixed colours, which a selected row
-            // replaces with the LAF's selection background. On a light LAF that selection is a
-            // saturated blue, and a grey "Created …" on it disappears; selected rows therefore
-            // take the selection foreground for both the name and the metadata.
-            String metaColor = selected ? UiPalette.css(list.getSelectionForeground()) : UiPalette.css(UiPalette.muted());
-            String stateColor = selected ? UiPalette.css(list.getSelectionForeground()) : UiPalette.css(value.stateColor());
-            // The dot answers "is this session live?", the selection answers "is this the row I
-            // picked?", and one row can be either, both, or neither. The selection hue therefore
-            // never paints over the state hue — a closed session the reader has clicked on keeps its
-            // grey dot instead of borrowing the green of the one that is actually running.
-            String dotColor = UiPalette.css(value.stateColor());
-            // Bold is spent on the single thing the list cannot show another way: the session this
-            // window is reading. Selected-but-closed and open-but-unselected both used to be bold,
-            // which made every row bold and so none of them one.
-            boolean active = value.model != null && value.model == session;
-            String name = active ? "<b>" + value + "</b>" : value.toString();
-            float meta = net.thevpc.naru.desktop.ui.UiFonts.pointSize(net.thevpc.naru.desktop.ui.UiFonts.CAPTION);
-            JLabel label = new JLabel("<html><div style='padding:2px 4px;'>"
-                    + "<span style='color:" + dotColor + ";'>" + mark + "</span>  " + name
-                    + "<br><span style='font-size:" + meta + "pt;color:" + stateColor + "'>" + state
-                    + "</span><span style='font-size:" + meta + "pt;color:" + metaColor + ";'> · " + dates + "</span></div></html>");
-            label.setOpaque(true);
-            // A row the pointer rests on warms towards its own state hue. The selection already
-            // says "this one is picked"; hover only says "this one is next", so it borrows the
-            // colour the row carries instead of inventing a second highlight.
-            Color surface = list.getBackground();
-            if (!selected && Integer.valueOf(index).equals(list.getClientProperty("naru.hoverRow"))) {
-                surface = UiPalette.mix(surface, value.stateColor(),
-                        0.18f * net.thevpc.naru.desktop.ui.HoverFader.level(list));
-            }
-            label.setBackground(selected ? list.getSelectionBackground() : surface);
-            label.setForeground(selected ? list.getSelectionForeground() : javax.swing.UIManager.getColor("List.foreground"));
-            label.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
-            label.setPreferredSize(new java.awt.Dimension(1, sessionRowHeight));
-            return label;
-        });
+        SessionCell sessionCell = new SessionCell();
+        GroupCell groupCell = new GroupCell();
+        sessionList.setCellRenderer((list, value, index, selected, focus) ->
+                value.isGroup() ? groupCell.configure(list, value, index) : sessionCell.configure(list, value, index));
         sessionList.setOpaque(true);
+        sessionList.setBackground(UiTheme.surface());
+        sessionList.setForeground(UiTheme.text());
         sessionFilter.setOpaque(true);
-        JPanel top=new JPanel(new BorderLayout(0,5)); JPanel heading=new JPanel(new BorderLayout(0,5)); heading.add(sessionHeader,BorderLayout.NORTH); heading.add(sessionFilter,BorderLayout.SOUTH);
-        top.add(heading,BorderLayout.NORTH); JScrollPane sessionScroll=new JScrollPane(sessionList,JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,JScrollPane.HORIZONTAL_SCROLLBAR_NEVER); sessionScroll.setBorder(BorderFactory.createEmptyBorder()); top.add(sessionScroll,BorderLayout.CENTER);
+        sessionFilter.setBackground(UiTheme.surfaceSunken());
+        sessionFilter.setForeground(UiTheme.text());
+        sessionFilter.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UiTheme.border(), 1, true),
+                BorderFactory.createEmptyBorder(4, 8, 4, 8)));
+        JPanel heading = new JPanel(new BorderLayout(0, UiTheme.SPACE_1));
+        heading.setOpaque(false);
+        heading.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_2, UiTheme.SPACE_2,
+                0, UiTheme.SPACE_2));
+        heading.add(sessionHeader, BorderLayout.NORTH);
+        heading.add(sessionFilter, BorderLayout.SOUTH);
+        JPanel top = new JPanel(new BorderLayout());
+        top.setOpaque(false);
+        top.add(heading, BorderLayout.NORTH);
+        JScrollPane sessionScroll = new JScrollPane(sessionList,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        sessionScroll.setBorder(BorderFactory.createEmptyBorder());
+        sessionScroll.setOpaque(false);
+        sessionScroll.getViewport().setOpaque(false);
+        top.add(sessionScroll, BorderLayout.CENTER);
+        railEmptyLabel = new JLabel("<html><div style='text-align:center;color:"
+                + UiPalette.css(UiTheme.textMuted()) + "'>No sessions yet<br>"
+                + "<span style='color:" + UiPalette.css(UiTheme.accent()) + "'>New session</span></div></html>",
+                javax.swing.SwingConstants.CENTER);
+        UiFonts.apply(railEmptyLabel, UiFonts.BODY, Font.PLAIN);
+        railEmptyLabel.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_5, UiTheme.SPACE_3,
+                UiTheme.SPACE_5, UiTheme.SPACE_3));
+        railEmptyLabel.setVisible(sessionRows.isEmpty());
+        top.add(railEmptyLabel, BorderLayout.SOUTH);
         if (tasks == null) {
             rail.add(top, BorderLayout.CENTER);
         } else {
@@ -2675,6 +2680,174 @@ public final class MainWindow extends JFrame {
             rail.add(left, BorderLayout.CENTER);
         }
         return rail;
+    }
+
+    private JButton iconButton(IconFactory.Kind kind, String tip) {
+        JButton b = new JButton(IconFactory.of(kind));
+        b.setToolTipText(tip);
+        b.getAccessibleContext().setAccessibleName(tip);
+        b.setFocusable(false);
+        b.putClientProperty("JButton.buttonType", "toolBarButton");
+        ActionButtons.glyphSized(b);
+        return b;
+    }
+
+    /** A session row painted with labels and a shape-coded status dot — never HTML. */
+    private final class SessionCell extends JPanel {
+        private final StatusDot dot = new StatusDot();
+        private final JLabel name = new JLabel();
+        private final JLabel meta = new JLabel();
+        private boolean selected;
+
+        SessionCell() {
+            super(new BorderLayout(UiTheme.SPACE_2, 0));
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_1, UiTheme.SPACE_2,
+                    UiTheme.SPACE_1, UiTheme.SPACE_2));
+            dot.setFont(UiFonts.font(UiFonts.CAPTION, Font.PLAIN));
+            add(dot, BorderLayout.WEST);
+            JPanel text = new JPanel(new java.awt.GridLayout(2, 1, 0, 0));
+            text.setOpaque(false);
+            UiFonts.apply(name, UiFonts.SECONDARY, Font.PLAIN);
+            UiFonts.apply(meta, UiFonts.CAPTION, Font.PLAIN);
+            text.add(name);
+            text.add(meta);
+            add(text, BorderLayout.CENTER);
+        }
+
+        SessionCell configure(javax.swing.JList<?> list, SessionEntry value, int index) {
+            selected = list.getSelectedIndex() == index;
+            boolean active = value.model != null && value.model == session;
+            name.setText(value.toString());
+            name.setFont(UiFonts.font(UiFonts.SECONDARY, active ? Font.BOLD : Font.PLAIN));
+            name.setForeground(UiTheme.text());
+            meta.setText(value.stateLabel() + " · " + value.recency());
+            meta.setForeground(UiTheme.textMuted());
+            dot.setColor(value.stateColor());
+            dot.setShape(value.isOpening() ? StatusDot.Shape.RING
+                    : value.needsAttention() ? StatusDot.Shape.TRIANGLE
+                    : value.isOpen() ? StatusDot.Shape.DOT : StatusDot.Shape.HOLLOW);
+            dot.setPulsing(value.isOpening());
+            boolean hovered = Integer.valueOf(index).equals(list.getClientProperty("naru.hoverRow"));
+            putClientProperty("naru.row.selected", selected);
+            putClientProperty("naru.row.hovered", hovered);
+            setPreferredSize(new java.awt.Dimension(1, sessionRowHeight));
+            return this;
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            try {
+                Color bg = UiTheme.surface();
+                boolean hovered = Boolean.TRUE.equals(getClientProperty("naru.row.hovered"));
+                if (selected) {
+                    bg = UiPalette.mix(UiTheme.surface(), UiTheme.accent(), UiTheme.isDark() ? 0.17f : 0.10f);
+                } else if (hovered) {
+                    bg = UiPalette.mix(UiTheme.surface(), UiTheme.accent(),
+                            0.08f * HoverFader.level(sessionList));
+                }
+                g2.setColor(bg);
+                g2.fillRect(0, 0, getWidth(), getHeight());
+                if (selected) {
+                    g2.setColor(UiTheme.accent());
+                    g2.fillRect(0, 0, 2, getHeight());
+                }
+            } finally {
+                g2.dispose();
+            }
+            super.paintComponent(g);
+        }
+    }
+
+    /** A group header row in the rail: fold chevron, project mark/title/count, two action glyphs. */
+    private final class GroupCell extends JPanel {
+        private final JLabel chevron = new JLabel();
+        private final JLabel title = new JLabel();
+        private final JLabel count = new JLabel();
+        private final JLabel actions = new JLabel();
+
+        GroupCell() {
+            super(new BorderLayout(UiTheme.SPACE_1, 0));
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(0, UiTheme.SPACE_2, 0, UiTheme.SPACE_1));
+            JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+            left.setOpaque(false);
+            UiFonts.apply(title, UiFonts.HEADING, Font.BOLD);
+            UiFonts.apply(count, UiFonts.CAPTION, Font.PLAIN);
+            left.add(chevron);
+            left.add(title);
+            left.add(count);
+            add(left, BorderLayout.CENTER);
+            chevron.setForeground(UiTheme.textMuted());
+            title.setForeground(UiTheme.textMuted());
+            count.setForeground(UiTheme.textMuted());
+            JPanel actionPanel = new JPanel(new java.awt.GridLayout(1, 2));
+            actionPanel.setOpaque(false);
+            actionPanel.add(actions);
+            add(actionPanel, BorderLayout.EAST);
+        }
+
+        GroupCell configure(javax.swing.JList<?> list, SessionEntry value, int index) {
+            chevron.setIcon(IconFactory.of(value.collapsed
+                    ? IconFactory.Kind.CHEVRON_RIGHT : IconFactory.Kind.CHEVRON_DOWN));
+            String mark = "";
+            if (value.header.project() != null) {
+                String symbol = GroupPresets.symbolOf(value.header.project().icon());
+                if (symbol != null) {
+                    mark = symbol + "  ";
+                }
+            }
+            title.setText(mark + value.header.title());
+            count.setText(value.header.count() > 0 ? "  " + value.header.count() : "");
+            boolean hovered = Integer.valueOf(index).equals(list.getClientProperty("naru.hoverRow"));
+            putClientProperty("naru.row.hovered", hovered);
+            if (value.header.unknown()) {
+                actions.setIcon(null);
+                actions.setText("");
+            } else {
+                actions.setForeground(hovered ? UiPalette.readable(UiTheme.accent()) : UiTheme.textMuted());
+                actions.setIcon(new javax.swing.Icon() {
+                    @Override
+                    public int getIconWidth() {
+                        return GROUP_ACTION_BAND * 2;
+                    }
+
+                    @Override
+                    public int getIconHeight() {
+                        return Math.max(12, UiTheme.space(4));
+                    }
+
+                    @Override
+                    public void paintIcon(java.awt.Component c, Graphics g, int x, int y) {
+                        int edge = Math.min(getIconHeight(), UiFonts.base().getSize());
+                        IconFactory.paint(g, IconFactory.Kind.SETTINGS, x + 4, y + 1, edge, actions.getForeground());
+                        IconFactory.paint(g, IconFactory.Kind.PLUS, x + GROUP_ACTION_BAND + 4, y + 1, edge, actions.getForeground());
+                    }
+                });
+            }
+            int gap = index == 0 ? 0 : 6;
+            setBorder(BorderFactory.createEmptyBorder(gap, UiTheme.SPACE_2, 0, UiTheme.SPACE_1));
+            setPreferredSize(new java.awt.Dimension(1, groupRowHeight + gap));
+            return this;
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            try {
+                Color bg = UiTheme.surface();
+                if (Boolean.TRUE.equals(getClientProperty("naru.row.hovered"))) {
+                    bg = UiPalette.mix(UiTheme.surface(), UiTheme.textMuted(),
+                            0.14f * HoverFader.level(sessionList));
+                }
+                g2.setColor(bg);
+                g2.fillRect(0, 0, getWidth(), getHeight());
+            } finally {
+                g2.dispose();
+            }
+            super.paintComponent(g);
+        }
     }
 
     /**
@@ -2721,27 +2894,34 @@ public final class MainWindow extends JFrame {
         // for the preview and must not throw away a live session's transcript/input just because
         // another row was clicked.
         detachActiveView();
-        JPanel preview = new JPanel(new BorderLayout(12, 12));
-        preview.setBorder(BorderFactory.createEmptyBorder(28, 32, 28, 32));
+        JPanel preview = new JPanel(new BorderLayout(UiTheme.SPACE_3, UiTheme.SPACE_3));
+        preview.setBackground(UiTheme.canvas());
+        preview.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_5, UiTheme.SPACE_6,
+                UiTheme.SPACE_5, UiTheme.SPACE_6));
         JLabel title = new JLabel("Session is closed");
-        net.thevpc.naru.desktop.ui.UiFonts.apply(title,
-                net.thevpc.naru.desktop.ui.UiFonts.SUBTITLE, java.awt.Font.BOLD);
-        JLabel details = new JLabel("<html><b>" + entry.toString() + "</b><br>" + entry.dateSummary()
+        UiFonts.apply(title, UiFonts.SUBTITLE, Font.BOLD);
+        title.setForeground(UiTheme.text());
+        JLabel details = new JLabel("<html><b>" + entry + "</b><br>" + entry.dateSummary()
                 + "<br><br>This session is closed. Open it to load its conversation, tasks, and workspace.</html>");
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        details.setForeground(UiTheme.textMuted());
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, UiTheme.SPACE_2, 0));
+        actions.setOpaque(false);
         // Open is the one thing this page is for, so it is the one button that keeps its words and
-        // the accent; delete stays a glyph so the two never read as equal choices
-        JButton open = new JButton("▶  Open session");
+        // the accent; delete stays an icon button so the two never read as equal choices.
+        JButton open = new JButton("Open session", IconFactory.of(IconFactory.Kind.CHEVRON_RIGHT));
         open.putClientProperty("FlatLaf.style", "background: $Button.default.background; foreground: $Button.default.foreground");
         open.setToolTipText("Load its conversation, tasks and workspace");
         open.getAccessibleContext().setAccessibleName("Open session");
         open.addActionListener(e -> activateSession(entry));
-        JButton delete = new JButton("🗑");
+        JButton delete = new JButton(IconFactory.of(IconFactory.Kind.TRASH));
         delete.setToolTipText("Delete this session…");
         delete.getAccessibleContext().setAccessibleName("Delete session");
+        delete.putClientProperty("JButton.buttonType", "toolBarButton");
+        ActionButtons.glyphSized(delete);
         delete.addActionListener(e -> deleteSession(entry));
         actions.add(open); actions.add(delete);
-        JPanel content = new JPanel(new BorderLayout(0, 14));
+        JPanel content = new JPanel(new BorderLayout(0, UiTheme.SPACE_3));
+        content.setOpaque(false);
         content.add(title, BorderLayout.NORTH);
         content.add(details, BorderLayout.CENTER);
         content.add(actions, BorderLayout.SOUTH);

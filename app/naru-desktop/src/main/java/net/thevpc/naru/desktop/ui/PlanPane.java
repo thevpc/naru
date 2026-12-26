@@ -501,7 +501,8 @@ public final class PlanPane extends JPanel implements NaruSessionModel.Listener 
                 () -> addItemFor(p.id())));
         // A plan is the one thing here that cannot be rebuilt from the transcript, so the tip says
         // so; the click still goes through the extension rather than a second write path.
-        east.add(action("🗑", "Delete this plan and every item in it; this cannot be undone",
+        east.add(iconAction(IconFactory.Kind.TRASH,
+                "Delete this plan and every item in it; this cannot be undone",
                 () -> deletePlan(p.id())));
         return east;
     }
@@ -989,6 +990,17 @@ public final class PlanPane extends JPanel implements NaruSessionModel.Listener 
 
     private JButton action(String glyph, String tip, Runnable onClick) {
         JButton b = GlyphButton.of(glyph, tip);
+        b.addActionListener(e -> onClick.run());
+        return b;
+    }
+
+    private JButton iconAction(IconFactory.Kind kind, String tip, Runnable onClick) {
+        JButton b = new JButton(IconFactory.of(kind));
+        b.setToolTipText(tip);
+        b.getAccessibleContext().setAccessibleName(tip);
+        b.setFocusable(false);
+        b.putClientProperty("JButton.buttonType", "toolBarButton");
+        ActionButtons.glyphSized(b);
         b.addActionListener(e -> onClick.run());
         return b;
     }

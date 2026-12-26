@@ -128,7 +128,7 @@ final class CompletionPopup {
         card.add(scroll, BorderLayout.CENTER);
         card.setOpaque(true);
         card.setBackground(list.getBackground());
-        card.setBorder(BorderFactory.createLineBorder(new Color(110, 110, 110)));
+        card.setBorder(BorderFactory.createLineBorder(UiTheme.borderStrong()));
         // the card is decoration, not a destination: it must never be a focus candidate
         card.setFocusable(false);
         card.setName("naru-completion-card");
@@ -325,25 +325,27 @@ final class CompletionPopup {
     private String labelOf(NaruLineCompletion.Candidate c, JList<?> l) {
         String kind = c.kind() == null ? "" : "  [" + c.kind().name().toLowerCase() + "]";
         String display = c.display();
-        String color = switch (c.kind() == null ? NaruLineCompletion.Kind.NONE : c.kind()) {
-            case DIRECTIVE -> "#7c4dff";
-            case SUBCOMMAND -> "#1976d2";
-            case DIRECTIVE_ARGUMENT -> "#00897b";
-            case FILE -> "#c77800";
-            case KEYWORD -> "#388e3c";
-            default -> "#3949ab";
+        Color roleColor = switch (c.kind() == null ? NaruLineCompletion.Kind.NONE : c.kind()) {
+            case DIRECTIVE -> UiTheme.syntaxDirective();
+            case SUBCOMMAND -> UiTheme.syntaxSubcommand();
+            case DIRECTIVE_ARGUMENT -> UiTheme.syntaxOptionKey();
+            case FILE -> UiTheme.syntaxPath();
+            case KEYWORD -> UiTheme.accent();
+            default -> UiTheme.info();
         };
+        String color = "#" + String.format("%06x", roleColor.getRGB() & 0xFFFFFF);
+        String muted = "#" + String.format("%06x", UiTheme.textMuted().getRGB() & 0xFFFFFF);
         String insert = "<span style='color:" + color + ";font-weight:bold'>" + html(c.insert()) + "</span>";
         if (display == null || display.isEmpty()) {
             // the kind only earns its space when the engine says the set is ambiguous
-            return "<html>" + insert + (result.ambiguous() ? " <font color='#777777'>" + kind + "</font>" : "") + "</html>";
+            return "<html>" + insert + (result.ambiguous() ? " <font color='" + muted + "'>" + kind + "</font>" : "") + "</html>";
         }
         // The engine's own directive descriptions already begin with the command — "/assert — assert
         // a condition" — so prefixing the insert again shows the user the same word twice.
         if (display.startsWith(c.insert())) {
-            return "<html>" + insert + " <font color='#777777'>" + html(display.substring(c.insert().length())) + (result.ambiguous() ? kind : "") + "</font></html>";
+            return "<html>" + insert + " <font color='" + muted + "'>" + html(display.substring(c.insert().length())) + (result.ambiguous() ? kind : "") + "</font></html>";
         }
-        return "<html>" + insert + "  <font color='#777777'>—  " + html(display) + (result.ambiguous() ? kind : "") + "</font></html>";
+        return "<html>" + insert + "  <font color='" + muted + "'>—  " + html(display) + (result.ambiguous() ? kind : "") + "</font></html>";
     }
 
     private static String html(String value) {

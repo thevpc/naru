@@ -21,28 +21,30 @@ public final class ModelIcons {
      */
     private static java.util.Map<String, String> named() {
         java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
-        m.put("ollama", "◍");
-        m.put("llamacpp", "◈");
-        m.put("llama-cpp", "◈");
-        m.put("llama.cpp", "◈");
-        m.put("colibri", "▣");
-        m.put("openai", "❋");
-        m.put("anthropic", "✳");
-        m.put("gemini", "✦");
-        m.put("google", "✦");
-        m.put("deepseek", "◇");
-        m.put("mistral", "❂");
-        m.put("grok", "✴");
-        m.put("cohere", "❈");
-        m.put("azure", "▲");
-        m.put("localai", "▣");
-        m.put("localgpt", "▣");
-        m.put("lmstudio", "▣");
-        m.put("nvidia", "▦");
-        m.put("voyage", "◆");
-        m.put("sagemaker", "▲");
-        m.put("bedrock", "▲");
-        m.put("groq", "⚡");
+        // Text monograms rather than pictographs: they paint with the theme's ink, never as a
+        // colour emoji the font had to supply.
+        m.put("ollama", "O");
+        m.put("llamacpp", "L");
+        m.put("llama-cpp", "L");
+        m.put("llama.cpp", "L");
+        m.put("colibri", "C");
+        m.put("openai", "AI");
+        m.put("anthropic", "A");
+        m.put("gemini", "G");
+        m.put("google", "G");
+        m.put("deepseek", "D");
+        m.put("mistral", "M");
+        m.put("grok", "X");
+        m.put("cohere", "Co");
+        m.put("azure", "Az");
+        m.put("localai", "La");
+        m.put("localgpt", "Lg");
+        m.put("lmstudio", "Ls");
+        m.put("nvidia", "N");
+        m.put("voyage", "V");
+        m.put("sagemaker", "Sm");
+        m.put("bedrock", "B");
+        m.put("groq", "Q");
         return m;
     }
 
@@ -61,7 +63,7 @@ public final class ModelIcons {
             glyphs = named();
         }
         if (provider == null || provider.isBlank()) {
-            return "●";
+            return "-";
         }
         String key = provider.toLowerCase(Locale.ROOT);
         String known = glyphs.get(key);
@@ -87,17 +89,17 @@ public final class ModelIcons {
      * glyph so a row can be picked out by colour as well as by shape.
      */
     public static java.awt.Color color(String provider) {
-        if (provider == null || provider.isBlank()) return UiPalette.muted();
+        if (provider == null || provider.isBlank()) return UiTheme.textMuted();
         String key = provider.toLowerCase(java.util.Locale.ROOT);
         if (key.contains("ollama") || key.contains("llama") || key.contains("local") || key.contains("colibri") || key.contains("lmstudio"))
-            return UiPalette.LIVE;
+            return UiTheme.success();
         if (key.contains("openai") || key.contains("azure") || key.contains("gemini") || key.contains("google") || key.contains("groq"))
-            return UiPalette.accent();
+            return UiTheme.accent();
         if (key.contains("anthropic") || key.contains("mistral") || key.contains("grok"))
-            return new java.awt.Color(0xF5, 0x9E, 0x0B);
+            return UiTheme.warning();
         if (key.contains("deepseek"))
-            return new java.awt.Color(0x06, 0xB6, 0xD4);
-        return UiPalette.muted();
+            return UiTheme.info();
+        return UiTheme.textMuted();
     }
 
     public static java.awt.Color glyphColor(String provider) { return color(provider); }

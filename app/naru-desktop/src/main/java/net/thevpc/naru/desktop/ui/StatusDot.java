@@ -1,6 +1,7 @@
 package net.thevpc.naru.desktop.ui;
 
 import javax.swing.JComponent;
+import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
@@ -8,6 +9,7 @@ import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.Path2D;
 
 /**
  * One filled circle: the state of the thing beside it, without a word for it.
@@ -25,7 +27,20 @@ public final class StatusDot extends JComponent {
     private static final int PULSE_MS = 50;
     private static final double TAU = 2 * Math.PI;
 
+    /** State is never carried by hue alone: each state also has a distinct shape. */
+    public enum Shape {
+        /** A live/open state: solid dot. */
+        DOT,
+        /** Work in progress: a pulsing ring. */
+        RING,
+        /** Needs attention: a warning triangle. */
+        TRIANGLE,
+        /** Hibernated/closed: hollow circle. */
+        HOLLOW
+    }
+
     private Color color = UiPalette.IDLE;
+    private Shape shape = Shape.DOT;
     private boolean pulsing;
     private double phase;
     private final javax.swing.Timer pulse = new javax.swing.Timer(PULSE_MS,
@@ -47,6 +62,20 @@ public final class StatusDot extends JComponent {
         }
         color = c;
         repaint();
+    }
+
+    /** Choose the shape that pairs with this state's hue (default: a filled dot). */
+    public void setShape(Shape next) {
+        Shape value = next == null ? Shape.DOT : next;
+        if (shape == value) {
+            return;
+        }
+        shape = value;
+        repaint();
+    }
+
+    public Shape shape() {
+        return shape;
     }
 
     /**
@@ -93,11 +122,52 @@ public final class StatusDot extends JComponent {
         // beside the dot — a lit circle half-drawn over the expander caret, which reads as a widget
         // that got stamped on top of the row.
         halo = Math.min(halo, Math.min(getWidth(), getHeight()));
+        int cx = getWidth() / 2;
+        int cy = getHeight() / 2;
         g2.setColor(UiPalette.alpha(color, (int) (60 + 80 * breath)));
-        g2.fillOval((getWidth() - halo) / 2, (getHeight() - halo) / 2, halo, halo);
+        switch (shape) {
+            case TRIANGLE -> {
+                Path2D.Float haloPath = triangle(cx, cy, halo);
+                g2.fill(haloPath);
+            }
+            case RING, HOLLOW -> {
+                int ring = Math.max(4, Math.min(halo, Math.min(getWidth(), getHeight())));
+                g2.setStroke(new BasicStroke(Math.max(1.5f, d / 3f)));
+                g2.drawOval(cx - ring / 2, cy - ring / 2, ring, ring);
+            }
+            default -> g2.fillOval(cx - halo / 2, cy - halo / 2, halo, halo);
+        }
         g2.setColor(color);
-        g2.fillOval((getWidth() - d) / 2, (getHeight() - d) / 2, d, d);
+        switch (shape) {
+            case TRIANGLE -> {
+                Path2D.Float triangle = triangle(cx, cy, d + 2);
+                g2.setStroke(new BasicStroke(Math.max(1.5f, d / 4f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g2.draw(triangle);
+                g2.fillOval(cx - 1, cy - 1, 2, 2);
+            }
+            case RING -> {
+                int ring = Math.max(4, d);
+                g2.setStroke(new BasicStroke(Math.max(2f, d / 3f)));
+                g2.drawOval(cx - ring / 2, cy - ring / 2, ring, ring);
+            }
+            case HOLLOW -> {
+                int ring = Math.max(4, d);
+                g2.setStroke(new BasicStroke(Math.max(1.4f, d / 4f)));
+                g2.drawOval(cx - ring / 2, cy - ring / 2, ring, ring);
+            }
+            default -> g2.fillOval(cx - d / 2, cy - d / 2, d, d);
+        }
         g2.dispose();
+    }
+
+    private static Path2D.Float triangle(int cx, int cy, int size) {
+        float r = size / 2f;
+        Path2D.Float p = new Path2D.Float();
+        p.moveTo(cx, cy - r);
+        p.lineTo(cx + r * 0.92f, cy + r * 0.78f);
+        p.lineTo(cx - r * 0.92f, cy + r * 0.78f);
+        p.closePath();
+        return p;
     }
 
     @Override

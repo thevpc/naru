@@ -62,12 +62,29 @@ public final class DiffPanel extends JPanel {
         }
     }
 
-    private static final Color BG = textBackground();
-    private static final Color ADD_BG = UiPalette.mix(BG, UiPalette.LIVE, 0.16f);
-    private static final Color DEL_BG = UiPalette.mix(BG, UiPalette.ATTENTION, 0.16f);
-    private static final Color HUNK_BG = UiPalette.mix(BG, UiPalette.IDLE, 0.16f);
-    private static final Color SPACER_BG = UiPalette.mix(BG, Color.BLACK, 0.05f);
-    private static final Color HUNK_FG = UiPalette.readable(UiPalette.IDLE);
+    private static Color BG() {
+        return UiTheme.surfaceSunken();
+    }
+
+    private static Color ADD_BG() {
+        return UiPalette.mix(BG(), UiTheme.success(), 0.16f);
+    }
+
+    private static Color DEL_BG() {
+        return UiPalette.mix(BG(), UiTheme.danger(), 0.16f);
+    }
+
+    private static Color HUNK_BG() {
+        return UiPalette.mix(BG(), UiTheme.textMuted(), 0.16f);
+    }
+
+    private static Color SPACER_BG() {
+        return UiPalette.mix(BG(), UiTheme.canvas(), 0.05f);
+    }
+
+    private static Color HUNK_FG() {
+        return UiTheme.textMuted();
+    }
 
     private final DefaultListModel<SummaryRow> rows = new DefaultListModel<>();
     private final JList<SummaryRow> summary = new JList<>(rows);
@@ -190,7 +207,7 @@ public final class DiffPanel extends JPanel {
         };
         pane.setEditable(false);
         UiFonts.applyMono(pane, UiFonts.BODY, Font.PLAIN);
-        pane.setBackground(BG);
+        pane.setBackground(BG());
         return pane;
     }
 
@@ -216,7 +233,7 @@ public final class DiffPanel extends JPanel {
 
     private static Color textBackground() {
         Color c = UIManager.getColor("TextArea.background");
-        return c != null ? c : Color.WHITE;
+        return c != null ? c : UiTheme.surfaceSunken();
     }
 
     private JLabel columnTag(String text, int align) {
@@ -425,21 +442,21 @@ public final class DiffPanel extends JPanel {
     private static void appendSide(StyledDocument doc, Side side) throws BadLocationException {
         String line = " \n";
         SimpleAttributeSet a = new SimpleAttributeSet();
-        StyleConstants.setBackground(a, BG);
+        StyleConstants.setBackground(a, BG());
         if (side == null) {
             line = "\n";
         } else if (side == Side.BLANK) {
             line = " \n";
-            StyleConstants.setBackground(a, SPACER_BG);
+            StyleConstants.setBackground(a, SPACER_BG());
         } else {
             line = pad(Kind.HUNK == side.kind() ? "" : side.number(), 5) + " " + side.text() + "\n";
             switch (side.kind()) {
                 case HUNK -> {
-                    StyleConstants.setBackground(a, HUNK_BG);
-                    StyleConstants.setForeground(a, HUNK_FG);
+                    StyleConstants.setBackground(a, HUNK_BG());
+                    StyleConstants.setForeground(a, HUNK_FG());
                 }
-                case ADDED -> StyleConstants.setBackground(a, ADD_BG);
-                case DELETED -> StyleConstants.setBackground(a, DEL_BG);
+                case ADDED -> StyleConstants.setBackground(a, ADD_BG());
+                case DELETED -> StyleConstants.setBackground(a, DEL_BG());
                 case CONTEXT -> { }
             }
         }
@@ -457,12 +474,12 @@ public final class DiffPanel extends JPanel {
                 : pad(Integer.toString(l.oldNumber()), 5) + " " + pad(Integer.toString(l.newNumber()), 5) + " ";
         SimpleAttributeSet a = new SimpleAttributeSet();
         StyleConstants.setBackground(a, switch (l.kind()) {
-            case ADDED -> ADD_BG;
-            case DELETED -> DEL_BG;
-            case HUNK -> HUNK_BG;
-            case CONTEXT -> BG;
+            case ADDED -> ADD_BG();
+            case DELETED -> DEL_BG();
+            case HUNK -> HUNK_BG();
+            case CONTEXT -> BG();
         });
-        if (l.kind() == Kind.HUNK) StyleConstants.setForeground(a, HUNK_FG);
+        if (l.kind() == Kind.HUNK) StyleConstants.setForeground(a, HUNK_FG());
         doc.insertString(doc.getLength(),
                 numbers + (l.kind() == Kind.HUNK ? l.text() : marker + " " + l.text()) + "\n", a);
     }
@@ -472,9 +489,9 @@ public final class DiffPanel extends JPanel {
         Font font = UiFonts.monoFont(UiFonts.BODY, Font.PLAIN);
         StyleConstants.setFontFamily(a, font.getFamily());
         StyleConstants.setFontSize(a, font.getSize());
-        StyleConstants.setBackground(a, BG);
+        StyleConstants.setBackground(a, BG());
         Color fg = UIManager.getColor("TextArea.foreground");
-        StyleConstants.setForeground(a, fg != null ? fg : Color.BLACK);
+        StyleConstants.setForeground(a, fg != null ? fg : UiTheme.text());
         return a;
     }
 
@@ -489,7 +506,7 @@ public final class DiffPanel extends JPanel {
     }
 
     private void applyQuery() {
-        Color mark = new Color(255, 220, 100);
+        Color mark = UiTheme.syntaxSearchMark();
         for (JTextPane pane : List.of(oldPane, newPane, unifiedPane)) {
             pane.getHighlighter().removeAllHighlights();
             if (query.isEmpty()) continue;
@@ -548,8 +565,8 @@ public final class DiffPanel extends JPanel {
             String dir = slash < 0 ? "" : f.path().substring(0, slash + 1);
             String base = slash < 0 ? f.path() : f.path().substring(slash + 1);
             String mutedColor = isSelected ? "#" + hex(list.getSelectionForeground()) : mutedHtmlColor();
-            String addColor = isSelected ? "#" + hex(list.getSelectionForeground()) : "#" + hex(UiPalette.LIVE);
-            String delColor = isSelected ? "#" + hex(list.getSelectionForeground()) : "#" + hex(UiPalette.ATTENTION);
+            String addColor = isSelected ? "#" + hex(list.getSelectionForeground()) : "#" + hex(UiTheme.success());
+            String delColor = isSelected ? "#" + hex(list.getSelectionForeground()) : "#" + hex(UiTheme.danger());
             name.setText("<html><font color='" + mutedColor + "'>" + escape(dir) + "</font>" + escape(base) + "</html>");
             String states = (f.staged() ? "S" : "") + (f.unstaged() ? "W" : "");
             boolean quiet = f.note() != null && f.add() + f.del() == 0;

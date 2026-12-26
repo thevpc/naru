@@ -110,7 +110,7 @@ public final class HoverTint extends JButton {
     private static Color textColor() {
         Color text = UIManager.getColor("Button.foreground");
         if (text == null) text = UIManager.getColor("Label.foreground");
-        return text != null ? text : (UiPalette.dark() ? Color.WHITE : Color.BLACK);
+        return text != null ? text : UiTheme.text();
     }
 
     /**

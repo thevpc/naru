@@ -1,5 +1,7 @@
 package net.thevpc.naru.desktop;
 
+import net.thevpc.naru.desktop.ui.UiTheme;
+
 import javax.swing.JPanel;
 import javax.swing.JWindow;
 import javax.swing.SwingUtilities;
@@ -66,28 +68,28 @@ public final class StartupSplash implements AutoCloseable {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             int w = getWidth(), h = getHeight();
             // dark slate-to-brand wash matching the desktop's brand hue, independent of LAF
-            g.setPaint(new GradientPaint(0, 0, new Color(13, 21, 35), w, h, new Color(11, 61, 96)));
+            g.setPaint(new GradientPaint(0, 0, UiTheme.splashTop(), w, h, UiTheme.splashBottom()));
             g.fillRect(0, 0, w, h);
-            g.setColor(new Color(0x38, 0xBD, 0xF8));
+            g.setColor(UiTheme.brand());
             g.setStroke(new BasicStroke(2.2f));
             g.draw(new Ellipse2D.Float(32, 42, 52, 52));
             g.draw(new Line2D.Float(58, 54, 58, 70));
             g.draw(new Line2D.Float(58, 70, 72, 78));
-            g.setColor(Color.WHITE);
+            g.setColor(UiTheme.graphite().text());
             g.setFont(g.getFont().deriveFont(Font.BOLD, 34f));
             g.drawString("NARU", 104, 75);
-            g.setColor(new Color(180, 205, 224));
+            g.setColor(UiTheme.splashMuted());
             g.setFont(g.getFont().deriveFont(Font.PLAIN, 15f));
             g.drawString("AI Reasoning Unit · Desktop", 106, 99);
-            g.setColor(new Color(120, 160, 190));
+            g.setColor(UiTheme.splashFaint());
             g.setFont(g.getFont().deriveFont(Font.PLAIN, 12f));
             String status = "Starting desktop…";
             FontMetrics fm = g.getFontMetrics();
             g.drawString(status, 34, h - 24);
             int barWidth = w - 68;
-            g.setColor(new Color(42, 74, 102));
+            g.setColor(UiTheme.splashBorder());
             g.fillRoundRect(34, h - 16, barWidth, 4, 4, 4);
-            g.setColor(new Color(0x38, 0xBD, 0xF8));
+            g.setColor(UiTheme.brand());
             g.fillRoundRect(34, h - 16, Math.max(40, barWidth / 3), 4, 4, 4);
             g.dispose();
         }

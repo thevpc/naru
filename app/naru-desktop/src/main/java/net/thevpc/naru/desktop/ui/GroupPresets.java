@@ -48,20 +48,20 @@ public final class GroupPresets {
     }
 
     private static final List<Glyph> GLYPHS = List.of(
-            new Glyph("folder", "Folder", "⌂"),
-            new Glyph("tag", "Tag", "⚑"),
-            new Glyph("cube", "Cube", "⬢"),
-            new Glyph("spark", "Spark", "✦"),
-            new Glyph("diamond", "Diamond", "◆"),
-            new Glyph("disc", "Disc", "●"),
-            new Glyph("square", "Square", "■"),
-            new Glyph("triangle", "Triangle", "▲"),
-            new Glyph("star", "Star", "★"),
-            new Glyph("target", "Target", "◉"),
-            new Glyph("stripes", "Stripes", "☰"),
-            new Glyph("gear", "Gear", "⚙"),
-            new Glyph("plus", "Plus", "✚"),
-            new Glyph("hash", "Hash", "⌗")
+            new Glyph("folder", "Folder", "F"),
+            new Glyph("tag", "Tag", "T"),
+            new Glyph("cube", "Cube", "C"),
+            new Glyph("spark", "Spark", "*"),
+            new Glyph("diamond", "Diamond", "D"),
+            new Glyph("disc", "Disc", "O"),
+            new Glyph("square", "Square", "#"),
+            new Glyph("triangle", "Triangle", "^"),
+            new Glyph("star", "Star", "+"),
+            new Glyph("target", "Target", "@"),
+            new Glyph("stripes", "Stripes", "="),
+            new Glyph("gear", "Gear", "G"),
+            new Glyph("plus", "Plus", "+"),
+            new Glyph("hash", "Hash", "#")
     );
 
     /** Ordered by hue so the picker reads as a wheel, not as a bag of hex digits. */

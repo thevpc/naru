@@ -1,6 +1,6 @@
 # NARU Desktop: UI/UX assessment and refresh plan
 
-Status: **proposal — visual direction awaiting owner decision**
+Status: **implemented 2026-12-26** — Option A Graphite dark, Paper light, Follow system default, cyan accent, drawn 16 px line icons, 240 px rail, 920 px transcript measure.
 Scope: `app/naru-desktop` only.
 Non-goals: changing agent behaviour, the terminal REPL, engine semantics, or the desktop's
 feature set. This plan changes how the existing cockpit looks, reads, and feels; it does not
@@ -504,14 +504,17 @@ Acceptance: the checklist below, plus all focused transcript tests and a clean b
 
 ---
 
-## 12. Open decisions
+## 12. Decisions — resolved 2026-12-26
 
-1. **Direction:** A Graphite (recommended), B Paper, or C Native/follow platform.
-2. **Accent:** cyan `#38BDF8` (matches the icon) or indigo `#818CF8`.
-3. **Default theme:** Follow system (recommended) or Dark.
-4. **Icon approach:** drawn 16 px line icons (recommended) or text labels until a set is chosen.
-5. **Rail width:** 240 px (recommended) or keep 220 px.
-6. **Transcript measure:** 920 px (recommended; readable line length) or full width.
+1. **Direction:** Option A Graphite for dark, Option B Paper for light. One palette table in
+   `UiTheme`; no third bespoke palette.
+2. **Accent:** cyan `#38BDF8` dark / `#0284C7` light (matches the icon).
+3. **Default theme:** Follow system. Settings still offers explicit Graphite (dark) and Paper
+   (light), and legacy FlatLaf class-name preferences keep resolving.
+4. **Icon approach:** drawn 16 px line icons through `IconFactory`, painted in the control's
+   foreground; monochrome geometric glyphs remain only where existing keyboard/window labels
+   are tested as text.
+5. **Rail width:** 240 px at 100 %, growing with the type ladder.
+6. **Transcript measure:** 920 px centred in wide windows; narrower panes use their full width.
 
-Once 1–3 are confirmed, Phase 0 can start immediately; Phases 1–4 are independent enough to
-review separately.
+Implementation report: [`../done/desktop-ux-refresh.md`](../done/desktop-ux-refresh.md).

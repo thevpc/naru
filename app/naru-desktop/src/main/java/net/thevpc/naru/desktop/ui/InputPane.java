@@ -49,9 +49,9 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
     private final ComposerArea area;
     private final ComposerSyntax syntax;
     private final JLabel reason = new JLabel(" ");
-    private final JButton send = new JButton("➤");
-    private final JButton queued = new JButton("⏳ 0");
-    private final JButton model = new JButton("⚡");
+    private final JButton send = new JButton(IconFactory.of(IconFactory.Kind.SEND));
+    private final JButton queued = new JButton(IconFactory.of(IconFactory.Kind.QUEUE));
+    private final JButton model = new JButton(IconFactory.of(IconFactory.Kind.MODEL));
     private final JComboBox<String> agentMode = new JComboBox<>();
     private final JLabel inputMode = new JLabel("LINE");
     private final ThinkingControl thinking = new ThinkingControl();
@@ -59,7 +59,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
      * True while {@link #refreshModes()} is writing the combo, so its listener can tell that from a click.
      */
     private boolean modeSyncRunning;
-    private final JButton attach = new JButton("📎");
+    private final JButton attach = new JButton(IconFactory.of(IconFactory.Kind.ATTACH));
     private final TagStrip tagStrip;
     private final JPanel promptPanel = new JPanel(new BorderLayout());
     private final JLabel promptQuestion = new JLabel(" ");
@@ -75,10 +75,6 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
     private enum ComposerAction {RUN, SEND, ENQUEUE, STOP, DISABLED}
 
     private ComposerAction composerAction = ComposerAction.DISABLED;
-    /**
-     * Fallback border for the composer card when the LAF defines no component border colour.
-     */
-    private static final Color COMPOSER_IDLE_BORDER = new Color(200, 205, 215);
     /**
      * Accent drawn around the composer card while the text area owns the keyboard focus.
      */
@@ -97,6 +93,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         UiFonts.apply(send, UiFonts.BODY, Font.BOLD);
         send.putClientProperty("JButton.buttonType", "roundRect");
         send.setMargin(new java.awt.Insets(4, 10, 4, 10));
+        send.setOpaque(true);
         send.getAccessibleContext().setAccessibleName("Send");
 
         queued.setMargin(new java.awt.Insets(2, 6, 2, 6));
@@ -116,25 +113,27 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             protected void paintComponent(java.awt.Graphics g) {
                 java.awt.Graphics2D g2 = (java.awt.Graphics2D) g.create();
                 g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
-                Color bg = javax.swing.UIManager.getColor("TextArea.background");
-                if (bg == null) bg = getBackground();
-                g2.setColor(bg);
-                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
-                // the border says where the keyboard is: focus draws the same accent a focused
-                // text field uses, so the composer reads as selected like every other component
-                Color borderColor = composerFocusBorder != null
-                        ? composerFocusBorder
-                        : javax.swing.UIManager.getColor("Component.borderColor");
-                if (borderColor == null) borderColor = COMPOSER_IDLE_BORDER;
+                g2.setColor(UiTheme.surfaceSunken());
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), UiTheme.RADIUS_PANEL, UiTheme.RADIUS_PANEL);
+                // the border says where the keyboard is: focus draws the accent with a soft glow
+                Color borderColor = composerFocusBorder != null ? composerFocusBorder : UiTheme.border();
+                if (composerFocusBorder != null) {
+                    g2.setColor(UiTheme.accentSoft());
+                    g2.setStroke(new java.awt.BasicStroke(4f));
+                    g2.drawRoundRect(2, 2, getWidth() - 4, getHeight() - 4,
+                            UiTheme.RADIUS_PANEL, UiTheme.RADIUS_PANEL);
+                }
                 g2.setColor(borderColor);
-                g2.setStroke(new java.awt.BasicStroke(composerFocusBorder != null ? 2f : 1f));
-                g2.drawRoundRect(1, 1, getWidth() - 2, getHeight() - 2, 16, 16);
+                g2.setStroke(new java.awt.BasicStroke(composerFocusBorder != null ? 1.5f : 1f));
+                g2.drawRoundRect(1, 1, getWidth() - 2, getHeight() - 2,
+                        UiTheme.RADIUS_PANEL, UiTheme.RADIUS_PANEL);
                 g2.dispose();
                 super.paintComponent(g);
             }
         };
         composerCard.setOpaque(false);
-        composerCard.setBorder(BorderFactory.createEmptyBorder(6, 10, 8, 10));
+        composerCard.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_1, UiTheme.SPACE_3,
+                UiTheme.SPACE_2, UiTheme.SPACE_3));
         this.composerCard = composerCard;
         // focus returns to the composer after Send and after a Stop click, but Swing delivers
         // that asynchronously; a short one-shot timer re-reads the real focus so the border cannot
@@ -185,7 +184,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             javax.swing.JFileChooser chooser = new javax.swing.JFileChooser();
             chooser.setMultiSelectionEnabled(true);
             if (chooser.showOpenDialog(this) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                attach.setText("📎 " + chooser.getSelectedFiles().length + " attached");
+                attach.setText(chooser.getSelectedFiles().length + " attached");
             }
         });
         left.add(model);
@@ -214,7 +213,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         composerAndTags.setOpaque(false);
         composerAndTags.add(tagStrip, BorderLayout.NORTH);
         composerAndTags.add(composerCard, BorderLayout.CENTER);
-        add(composerAndTags, BorderLayout.CENTER);
+        add(new MeasureWidthPanel(composerAndTags, UiTheme.TRANSCRIPT_MEASURE), BorderLayout.CENTER);
 
         installKeys();
         installFocusBorder();
@@ -286,10 +285,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
      * The accent a focused component draws: the LAF's own, or the one the Send button uses.
      */
     private Color focusAccent() {
-        Color accent = javax.swing.UIManager.getColor("Component.focusColor");
-        if (accent == null) accent = javax.swing.UIManager.getColor("Component.accentColor");
-        if (accent == null) accent = new Color(45, 115, 205);
-        return accent;
+        return UiTheme.accent();
     }
 
     // ── prompt ────────────────────────────────────────────────────────────────
@@ -321,7 +317,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             if (p.trailingHint() != null) {
                 promptChoices.add(new JLabel(
                         "<html><div style='font-size:" + UiFonts.pointSize(UiFonts.CAPTION)
-                                + "pt;color:" + UiPalette.css(UiPalette.muted()) + "'>"
+                                + "pt;color:" + UiPalette.css(UiTheme.textMuted()) + "'>"
                                 + escape(p.trailingHint()) + "</div></html>"));
             }
             JButton skip = new JButton("Cancel");
@@ -463,7 +459,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             String why = session.inputDisabledReason();
             if (why == null) why = "no task is available to receive this message";
             reason.setText("<html><i>" + escape(why) + "</i></html>");
-            reason.setForeground(new Color(180, 95, 60));
+            reason.setForeground(UiTheme.danger());
         }
         updateEnabledState();
         // Submission changes task state asynchronously; return focus after Swing has applied
@@ -610,16 +606,15 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         else if (canQueue && hasText) composerAction = ComposerAction.ENQUEUE;
         else composerAction = ComposerAction.DISABLED;
         send.setEnabled(composerAction != ComposerAction.DISABLED);
-        // Glyph only, never a word: the tools row has to survive an interface size that doubles the
-        // text width, and a button elided to "S…" says less than an icon with a tooltip does. The
-        // tooltip below is what carries the meaning, so the two switches must stay in step.
-        send.setText(switch (composerAction) {
-            case RUN -> "▶";
-            case SEND -> "➤";
-            case ENQUEUE -> "⤵";
-            case STOP -> "■";
-            case DISABLED -> "➤";
+        // Icon only, never a word: the tools row has to survive an interface size that doubles the
+        // text width, and the tooltip below is what carries the meaning.
+        send.setIcon(switch (composerAction) {
+            case RUN -> IconFactory.of(IconFactory.Kind.RUN);
+            case SEND, DISABLED -> IconFactory.of(IconFactory.Kind.SEND);
+            case ENQUEUE -> IconFactory.of(IconFactory.Kind.QUEUE);
+            case STOP -> IconFactory.of(IconFactory.Kind.STOP);
         });
+        send.setText("");
         send.getAccessibleContext().setAccessibleName(switch (composerAction) {
             case RUN -> "Run directive";
             case SEND -> "Send";
@@ -634,14 +629,18 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             case STOP -> "Stop the current statement and return to interactive mode";
             case DISABLED -> "Select a task that can accept or queue input";
         });
-        send.setForeground(composerAction == ComposerAction.STOP
-                ? new Color(255, 255, 255) : null);
-        if (composerAction == ComposerAction.STOP) send.setBackground(new Color(190, 68, 68));
-        else refreshThemePalette();
+        if (composerAction == ComposerAction.STOP) {
+            send.setBackground(UiTheme.danger());
+            send.setForeground(UiTheme.onAccent());
+        } else {
+            refreshThemePalette();
+        }
         int queueSize = task == null ? 0 : task.queuedMessages().size();
         // the count is the whole message; the words are what an interface size grows past first
-        queued.setText("⏳ " + queueSize);
+        queued.setIcon(IconFactory.of(IconFactory.Kind.QUEUE));
+        queued.setText(String.valueOf(queueSize));
         queued.setToolTipText(queueSize + " queued message(s) — click to review them");
+        queued.getAccessibleContext().setAccessibleName(queueSize + " queued messages");
         queued.setVisible(queueSize > 0);
         queued.setEnabled(task != null);
         if (can) {
@@ -652,7 +651,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             else if (pending != null && !matchesTask)
                 why = "Select task #" + pending.task().id() + " to answer its question";
             reason.setText("<html><i>" + escape(why) + "</i></html>");
-            reason.setForeground(canQueue ? javax.swing.UIManager.getColor("Label.disabledForeground") : new Color(180, 95, 60));
+            reason.setForeground(canQueue ? UiTheme.textMuted() : UiTheme.danger());
         }
     }
 
@@ -694,6 +693,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
                 // The button names the model it will change. The header used to, and then the header went
                 // away; a bare glyph left the reader to open the picker just to ask which model is live. The
                 // key stays in the tooltip because a provider/model:tag is the longest text this row holds.
+                model.setIcon(IconFactory.of(IconFactory.Kind.MODEL));
                 model.setText(ModelIcons.buttonLabel(current == null ? null : current.provider(),
                         current == null ? null : current.model(), 22));
                 String absent = absentProvidersSummary();
@@ -711,7 +711,8 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             if (!modelCatalogLoading) {
                 modelCatalogLoading = true;
                 model.setEnabled(false);
-                model.setText(ModelIcons.glyph(null) + " loading…");
+                model.setIcon(IconFactory.of(IconFactory.Kind.MODEL));
+                model.setText("Loading…");
                 model.setToolTipText("Loading the model list…");
                 var owner = session.session();
                 new javax.swing.SwingWorker<java.util.List<net.thevpc.naru.api.model.NaruModelInfo>, Void>() {
@@ -1465,14 +1466,21 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
     }
 
     public void refreshThemePalette() {
-        java.awt.Color accent = javax.swing.UIManager.getColor("Component.accentColor");
-        if (accent == null) accent = new java.awt.Color(45, 115, 205);
-        send.setBackground(accent);
-        send.setForeground(contrast(accent));
+        send.setBackground(UiTheme.accent());
+        send.setForeground(UiTheme.onAccent());
         send.setOpaque(true);
         send.putClientProperty("JButton.buttonType", "roundRect");
-        for (JButton b : new JButton[]{queued, attach}) b.putClientProperty("JButton.buttonType", "toolBarButton");
+        for (JButton b : new JButton[]{queued, attach}) {
+            b.putClientProperty("JButton.buttonType", "toolBarButton");
+            b.setForeground(UiTheme.textMuted());
+        }
+        model.setForeground(UiTheme.text());
+        reason.setForeground(UiTheme.textMuted());
+        inputMode.setForeground(UiTheme.textMuted());
         refreshComposerFocus();
+        if (composerCard != null) {
+            composerCard.repaint();
+        }
         revalidate();
         repaint();
     }
@@ -1494,8 +1502,40 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         });
     }
 
-    private static java.awt.Color contrast(java.awt.Color c) {
-        return c.getRed() * 299 + c.getGreen() * 587 + c.getBlue() * 114 > 145000 ? java.awt.Color.BLACK : java.awt.Color.WHITE;
+    /**
+     * Centres one column inside a wider pane and caps it at the readable measure (920 px). A
+     * shorter pane just uses its whole width.
+     */
+    private static final class MeasureWidthPanel extends JPanel {
+        private final JPanel column;
+        private final int measure;
+
+        MeasureWidthPanel(JPanel column, int measure) {
+            super(null);
+            this.column = column;
+            this.measure = measure;
+            setOpaque(false);
+            add(column);
+        }
+
+        @Override
+        public void doLayout() {
+            int width = Math.max(1, Math.min(getWidth(), measure));
+            int x = Math.max(0, (getWidth() - width) / 2);
+            column.setBounds(x, 0, width, getHeight());
+        }
+
+        @Override
+        public java.awt.Dimension getPreferredSize() {
+            java.awt.Dimension pref = column.getPreferredSize();
+            return new java.awt.Dimension(Math.min(measure, pref.width), pref.height);
+        }
+
+        @Override
+        public java.awt.Dimension getMinimumSize() {
+            return new java.awt.Dimension(Math.min(measure, column.getMinimumSize().width),
+                    column.getMinimumSize().height);
+        }
     }
 
     public ComposerArea composer() {

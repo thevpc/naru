@@ -132,7 +132,7 @@ public final class BrandMark extends JLabel {
 
     private static Color surface() {
         Color surface = UIManager.getColor("Panel.background");
-        return surface != null ? surface : Color.WHITE;
+        return surface != null ? surface : UiTheme.canvas();
     }
 
     private static synchronized BufferedImage base() {

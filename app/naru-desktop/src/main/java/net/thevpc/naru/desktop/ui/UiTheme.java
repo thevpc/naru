@@ -309,6 +309,19 @@ public final class UiTheme {
         return UiPalette.readable(color(0xFF, 0xDC, 0x64));
     }
 
+    /** The 16 ANSI terminal colours, kept with the theme tokens rather than in the renderer. */
+    public static Color[] ansiPalette() {
+        return new Color[]{
+                new Color(0x00, 0x00, 0x00), new Color(0xCD, 0x00, 0x00),
+                new Color(0x00, 0xCD, 0x00), new Color(0xCD, 0xCD, 0x00),
+                new Color(0x00, 0x00, 0xEE), new Color(0xCD, 0x00, 0xCD),
+                new Color(0x00, 0xCD, 0xCD), new Color(0xE5, 0xE5, 0xE5),
+                new Color(0x7F, 0x7F, 0x7F), new Color(0xFF, 0x00, 0x00),
+                new Color(0x00, 0xFF, 0x00), new Color(0xFF, 0xFF, 0x00),
+                new Color(0x5C, 0x5C, 0xFF), new Color(0xFF, 0x00, 0xFF),
+                new Color(0x00, 0xFF, 0xFF), new Color(0xFF, 0xFF, 0xFF)};
+    }
+
     // ── startup splash tokens ────────────────────────────────────────────────
 
     public static Color splashTop() {
@@ -545,5 +558,10 @@ public final class UiTheme {
 
     private static Color color(int r, int g, int b, int alpha) {
         return new Color(r, g, b, alpha);
+    }
+
+    /** Decode an ARGB integer handed in through a message style. */
+    public static Color rgb(int value) {
+        return new Color(value);
     }
 }

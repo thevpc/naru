@@ -34,20 +34,7 @@ public final class ComposerSyntax {
     /** The composer's grammar: a naru command line, or a draft in one of RSTA's languages. */
     public static final String NARU = "naru";
 
-    /**
-     * Colours chosen to read on both FlatLaf themes: mid-saturation hues that stay legible on white
-     * and on the dark grey the app opens with. The directive is the one thing a user has to find at a
-     * glance, so it is the only bold-blue token.
-     */
-    private static final Color COMMENT = new Color(0x7A, 0x82, 0x88);
-    private static final Color DIRECTIVE = new Color(0x4E, 0xA6, 0xFF);
-    private static final Color UNKNOWN_DIRECTIVE = new Color(0xFF, 0x6B, 0x6B);
-    private static final Color SUBCOMMAND = new Color(0x7F, 0xD3, 0x7F);
-    private static final Color OPTION_KEY = new Color(0xE8, 0xC5, 0x5A);
-    private static final Color OPTION_VALUE = new Color(0xC7, 0x92, 0xEA);
-    private static final Color STRING = new Color(0xF0, 0xA3, 0x6F);
-    private static final Color NUMBER = new Color(0x6C, 0xD3, 0xC0);
-    private static final Color PATH = new Color(0x9C, 0xDC, 0xFE);
+    /** Each semantic role takes its hue from the active UiTheme palette. */
 
     private final RSyntaxTextArea composer;
     private final ComposerTokenMaker maker;
@@ -83,7 +70,14 @@ public final class ComposerSyntax {
 
     /** Colour the composer and keep it coloured as the text changes. */
     public static ComposerSyntax install(RSyntaxTextArea composer, Supplier<NaruSession> session) {
-        return new ComposerSyntax(composer, session);
+        ComposerSyntax syntax = new ComposerSyntax(composer, session);
+        composer.putClientProperty("naru.composerSyntax", syntax);
+        return syntax;
+    }
+
+    /** Re-resolve the token hues after a theme switch. */
+    void refreshPalette() {
+        applyPalette();
     }
 
     /** Which grammar is painting the document right now: {@link #NARU} or a {@code SyntaxConstants} id. */
@@ -102,15 +96,15 @@ public final class ComposerSyntax {
      */
     public static Color colorFor(net.thevpc.naru.api.registry.NaruLineSyntax.Role role) {
         return switch (role) {
-            case COMMENT -> COMMENT;
-            case DIRECTIVE -> DIRECTIVE;
-            case UNKNOWN_DIRECTIVE -> UNKNOWN_DIRECTIVE;
-            case SUBCOMMAND -> SUBCOMMAND;
-            case OPTION_KEY -> OPTION_KEY;
-            case OPTION_VALUE -> OPTION_VALUE;
-            case STRING -> STRING;
-            case NUMBER -> NUMBER;
-            case PATH -> PATH;
+            case COMMENT -> UiTheme.syntaxComment();
+            case DIRECTIVE -> UiTheme.syntaxDirective();
+            case UNKNOWN_DIRECTIVE -> UiTheme.syntaxUnknownDirective();
+            case SUBCOMMAND -> UiTheme.syntaxSubcommand();
+            case OPTION_KEY -> UiTheme.syntaxOptionKey();
+            case OPTION_VALUE -> UiTheme.syntaxOptionValue();
+            case STRING -> UiTheme.syntaxString();
+            case NUMBER -> UiTheme.syntaxNumber();
+            case PATH -> UiTheme.syntaxPath();
             case TEXT -> null;
         };
     }
@@ -201,15 +195,15 @@ public final class ComposerSyntax {
     private void applyPalette() {
         SyntaxScheme scheme = composer.getSyntaxScheme();
         Font base = composer.getFont();
-        set(scheme, TokenTypes.COMMENT_EOL, COMMENT, base.deriveFont(Font.ITALIC));
-        set(scheme, TokenTypes.RESERVED_WORD, DIRECTIVE, base.deriveFont(Font.BOLD));
-        set(scheme, TokenTypes.ERROR_IDENTIFIER, UNKNOWN_DIRECTIVE, base.deriveFont(Font.BOLD));
-        set(scheme, TokenTypes.FUNCTION, SUBCOMMAND, null);
-        set(scheme, TokenTypes.ANNOTATION, OPTION_KEY, null);
-        set(scheme, TokenTypes.VARIABLE, OPTION_VALUE, null);
-        set(scheme, TokenTypes.LITERAL_STRING_DOUBLE_QUOTE, STRING, null);
-        set(scheme, TokenTypes.LITERAL_NUMBER_DECIMAL_INT, NUMBER, null);
-        set(scheme, TokenTypes.DATA_TYPE, PATH, null);
+        set(scheme, TokenTypes.COMMENT_EOL, UiTheme.syntaxComment(), base.deriveFont(Font.ITALIC));
+        set(scheme, TokenTypes.RESERVED_WORD, UiTheme.syntaxDirective(), base.deriveFont(Font.BOLD));
+        set(scheme, TokenTypes.ERROR_IDENTIFIER, UiTheme.syntaxUnknownDirective(), base.deriveFont(Font.BOLD));
+        set(scheme, TokenTypes.FUNCTION, UiTheme.syntaxSubcommand(), null);
+        set(scheme, TokenTypes.ANNOTATION, UiTheme.syntaxOptionKey(), null);
+        set(scheme, TokenTypes.VARIABLE, UiTheme.syntaxOptionValue(), null);
+        set(scheme, TokenTypes.LITERAL_STRING_DOUBLE_QUOTE, UiTheme.syntaxString(), null);
+        set(scheme, TokenTypes.LITERAL_NUMBER_DECIMAL_INT, UiTheme.syntaxNumber(), null);
+        set(scheme, TokenTypes.DATA_TYPE, UiTheme.syntaxPath(), null);
         // an unknown directive is painted red by RSTA's error styles, which also underline it; the
         // underline is a compiler squiggle, and a half-typed command name is not a compiler error
         Style error = scheme.getStyle(TokenTypes.ERROR_IDENTIFIER);

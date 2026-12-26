@@ -108,13 +108,13 @@ public final class TaskPane extends JPanel implements NaruSessionModel.Listener 
         JScrollPane listScroll = new JScrollPane(list);
         JScrollPane detailScroll = new JScrollPane(detail);
         empty.setHorizontalAlignment(SwingConstants.CENTER);
-        empty.setForeground(Color.GRAY);
+        empty.setForeground(UiTheme.textMuted());
         taskView.add(listScroll, "list"); taskView.add(new JScrollPane(taskTree), "tree");
 
         JPanel listHeader = new JPanel(new BorderLayout());
         JLabel sessionTitle = new JLabel("  Tasks");
         sessionTitle.setHorizontalAlignment(SwingConstants.LEFT);
-        sessionTitle.setForeground(Color.GRAY);
+        sessionTitle.setForeground(UiTheme.textMuted());
         allTasks.setIcon(javax.swing.UIManager.getIcon("Tree.openIcon"));
         allTasks.putClientProperty("JButton.buttonType", "toolBarButton");
         allTasks.setToolTipText("Show all tasks as a tree"); allTasks.getAccessibleContext().setAccessibleName("Show all tasks as a tree");
@@ -144,9 +144,9 @@ public final class TaskPane extends JPanel implements NaruSessionModel.Listener 
         add(buttons(), BorderLayout.SOUTH);
 
         UiFonts.apply(note, UiFonts.CAPTION, Font.PLAIN);
-        note.setForeground(Color.GRAY);
+        note.setForeground(UiTheme.textMuted());
         UiFonts.apply(actionNote, UiFonts.CAPTION, Font.PLAIN);
-        actionNote.setForeground(new Color(150, 110, 60));
+        actionNote.setForeground(UiTheme.warning());
         session.addListener(this);
         sessionModelChanged();
         updateButtons();
@@ -402,25 +402,14 @@ public final class TaskPane extends JPanel implements NaruSessionModel.Listener 
     }
 
     private static Color color(NaruSessionModel.TaskRow t, JList<?> l) {
-        Color base = switch (t.status()) {
-            case DONE -> new Color(60, 140, 90);
-            case FAILED -> new Color(190, 80, 70);
-            case KILLED -> new Color(150, 110, 60);
-            case BLOCKED_ON_INPUT, BLOCKED_ON_EVENT -> new Color(200, 150, 50);
-            case RUNNING -> new Color(80, 130, 200);
-            case READY -> Color.GRAY;
+        return switch (t.status()) {
+            case DONE -> UiTheme.success();
+            case FAILED -> UiTheme.danger();
+            case KILLED -> UiTheme.warning();
+            case BLOCKED_ON_INPUT, BLOCKED_ON_EVENT -> UiTheme.warning();
+            case RUNNING -> UiTheme.accent();
+            case READY -> UiTheme.textMuted();
         };
-        return dark(l) ? lighten(base) : base;
-    }
-
-    private static boolean dark(JList<?> l) {
-        Color c = l.getBackground();
-        return c.getRed() + c.getGreen() + c.getBlue() < 384;
-    }
-
-    private static Color lighten(Color c) {
-        return new Color(Math.min(255, c.getRed() + 90), Math.min(255, c.getGreen() + 90),
-                Math.min(255, c.getBlue() + 90));
     }
 
     @Override
@@ -523,7 +512,7 @@ public final class TaskPane extends JPanel implements NaruSessionModel.Listener 
     }
 
     private static String friendlyStatus(NaruTaskStatus s) { return s==null?"Unknown":switch(s){case RUNNING->"Working";case READY->"Starting";case BLOCKED_ON_INPUT->"Needs reply";case BLOCKED_ON_EVENT->"Waiting";case DONE->"Done";case FAILED->"Failed";case KILLED->"Stopped";}; }
-    private static Color statusColor(NaruTaskStatus s) { return switch(s){case DONE->new Color(45,145,100);case FAILED->new Color(205,75,70);case KILLED->new Color(175,115,55);case BLOCKED_ON_INPUT,BLOCKED_ON_EVENT->new Color(185,135,35);case RUNNING->new Color(65,125,195);case READY->new Color(115,120,130);}; }
+    private static Color statusColor(NaruTaskStatus s) { return switch(s){case DONE->UiTheme.success();case FAILED->UiTheme.danger();case KILLED->UiTheme.warning();case BLOCKED_ON_INPUT,BLOCKED_ON_EVENT->UiTheme.warning();case RUNNING->UiTheme.accent();case READY->UiTheme.textMuted();}; }
 
     /**
      * A parked question is shown even when its task is not a conversation. {@code requestInput} does

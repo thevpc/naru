@@ -90,6 +90,9 @@ public final class TextAreas {
             if(bg!=null) area.setBackground(bg); if(fg!=null) area.setForeground(fg);
             // a Markdown editor's hues came from the previous background, not from the new one
             if (MarkdownSyntax.isInstalled(area)) MarkdownSyntax.applyPalette(area);
+            if (area.getClientProperty("naru.composerSyntax") instanceof ComposerSyntax syntax) {
+                syntax.refreshPalette();
+            }
         }
         for(java.awt.Component child:root.getComponents()) if(child instanceof java.awt.Container c) refreshThemeColors(c);
     }

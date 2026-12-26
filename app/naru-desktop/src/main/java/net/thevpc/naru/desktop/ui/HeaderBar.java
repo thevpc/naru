@@ -57,7 +57,7 @@ public final class HeaderBar extends JPanel {
     public static JMenuBar washedMenuBar() {
         JMenuBar menus = new JMenuBar();
         menus.setOpaque(false);
-        menus.setBackground(new Color(0, 0, 0, 0));
+        menus.setBackground(UiTheme.TRANSPARENT);
         return menus;
     }
 
@@ -217,6 +217,6 @@ public final class HeaderBar extends JPanel {
     private static Color surface() {
         Color surface = UIManager.getColor("Panel.background");
         if (surface == null) surface = UIManager.getColor("control");
-        return surface != null ? surface : Color.WHITE;
+        return surface != null ? surface : UiTheme.canvas();
     }
 }

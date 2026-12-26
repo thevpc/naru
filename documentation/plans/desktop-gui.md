@@ -34,6 +34,7 @@ Non-goals: replacing the terminal UI (it stays, feature-comparable), changing ag
 | Engine work | Interleaved: each engine item lands immediately before the first widget that needs it. No separate "engine phase". |
 | Long-load evidence | **DECIDED (owner, at the Phase 1 gate): the deterministic fake-provider stream is the v1 evidence** for the 3-10 minute prefill criterion; real-model turns stay short. §6's "10+ minutes" is met with `-Dnaru.smoke.stream=600` at the v1 acceptance run. |
 | Markdown for agent responses | **DECIDED (owner, at the Phase 1 gate): a separate Phase 2 change** that flips `BlockStyle.markdown` for `AGENT_RESPONSE`, not part of the gate. Until then v1 renders agent text as plain text (deviation D1). |
+| Visual direction | **DECIDED (2026-12-26):** Graphite dark + Paper light palettes in `UiTheme`, Follow-system default, cyan accent, drawn 16 px line icons, 240 px rail, 920 px transcript measure; details in `documentation/plans/desktop-ux-refresh.md` and `documentation/done/desktop-ux-refresh.md`. |
 | 50 000-line budget | **DECIDED (owner, at the Phase 1 gate): a headless module test first**, as the opening Phase 2 commit, before any Phase 2 feature work (gap G3). |
 
 House patterns to copy: ndb (reflective dispatch via `NSearch`), kifkif (`-c/--console`, `UIPlafManager`, `JPlafMenu`), pangaea-note (`@NAppInstall` launchers), `NSwingUtils.prepareUI(args)` + `setSharedWorkspaceInstance()` before any frame, `SwingUtilities3.invokeLater/invokeAndWait` as the EDT bridge.

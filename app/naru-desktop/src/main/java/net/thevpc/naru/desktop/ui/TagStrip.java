@@ -266,7 +266,7 @@ public final class TagStrip extends JPanel {
     private static Color inkOn(Color fill) {
         double luminance = 0.299 * fill.getRed() + 0.587 * fill.getGreen() + 0.114 * fill.getBlue();
         Color ink = UIManager.getColor(luminance < 140 ? "Button.lightText" : "Button.darkText");
-        return ink != null ? ink : (luminance < 140 ? Color.WHITE : Color.BLACK);
+        return ink != null ? ink : (luminance < 140 ? UiTheme.onAccent() : UiTheme.text());
     }
 
     /** FlowLayout that hands back the height its rows actually need, so nothing is clipped. */

@@ -42,26 +42,7 @@ public final class MarkdownSyntax {
     static final int HEADING_5 = HEADING_1 + 4;
     static final int HEADING_6 = HEADING_1 + 5;
 
-    /**
-     * The base hues. They are deliberately mid-toned rather than electron-bright: {@link
-     * UiPalette#readable(Color)} lifts them on dark backgrounds and lowers them on light ones, so
-     * the same six families work in every bundled theme without becoming a neon rainbow in one of
-     * them.
-     */
-    private static final Color[] HEADING_HUES = {
-            new Color(0x4E, 0xA6, 0xFF), // H1 blue
-            new Color(0x2F, 0xBD, 0xBD), // H2 teal
-            new Color(0x6F, 0xBF, 0x4A), // H3 green
-            new Color(0xD6, 0xA5, 0x4A), // H4 amber
-            new Color(0xD0, 0x7A, 0xB5), // H5 rose
-            new Color(0x8A, 0x8A, 0x8A), // H6 grey
-    };
-
-    private static final Color INLINE_CODE = new Color(0xC5, 0x8A, 0x3D);
-    private static final Color LIST_MARKER = new Color(0xC9, 0xA2, 0x27);
-    private static final Color HTML_TAG = new Color(0x2F, 0xBD, 0xBD);
-    private static final Color HTML_ATTRIBUTE = new Color(0xD6, 0xA5, 0x4A);
-    private static final Color HTML_VALUE = new Color(0x6F, 0xBF, 0x4A);
+    /** Every heading and syntax hue comes from the active UiTheme palette. */
 
     /** Marks the areas this class owns, so a theme pass does not repaint every other editor. */
     private static final String INSTALLED = "naru.markdown.syntax";
@@ -100,23 +81,23 @@ public final class MarkdownSyntax {
         Font boldItalic = base.deriveFont(Font.BOLD | Font.ITALIC);
         Font mono = Typefaces.mono(Font.PLAIN, base.getSize2D());
 
-        Color muted = UiPalette.muted();
-        Color accent = UiPalette.accent();
-        Color code = readable(INLINE_CODE);
+        Color muted = UiTheme.textMuted();
+        Color accent = UiTheme.accent();
+        Color code = UiTheme.syntaxInlineCode();
 
         for (int level = 1; level <= 6; level++) {
-            set(scheme, headingType(level), readable(HEADING_HUES[level - 1]), bold);
+            set(scheme, headingType(level), UiTheme.syntaxHeading(level), bold);
         }
         // The stock grammar still classifies a heading as RESERVED_WORD; keep that fallback in the
         // first heading's colour so an area that loses its custom maker does not fall back to blue.
-        set(scheme, TokenTypes.RESERVED_WORD, readable(HEADING_HUES[0]), bold);
+        set(scheme, TokenTypes.RESERVED_WORD, UiTheme.syntaxHeading(1), bold);
 
         set(scheme, TokenTypes.RESERVED_WORD_2, null, bold);
         set(scheme, TokenTypes.FUNCTION, null, boldItalic);
         set(scheme, TokenTypes.DATA_TYPE, null, italic);
         set(scheme, TokenTypes.PREPROCESSOR, code, mono);
         set(scheme, TokenTypes.VARIABLE, muted, italic);
-        set(scheme, TokenTypes.LITERAL_NUMBER_DECIMAL_INT, readable(LIST_MARKER), base);
+        set(scheme, TokenTypes.LITERAL_NUMBER_DECIMAL_INT, UiTheme.syntaxListMarker(), base);
         set(scheme, TokenTypes.REGEX, accent, base);
         set(scheme, TokenTypes.ANNOTATION, muted, italic);
         set(scheme, TokenTypes.OPERATOR, accent, base);
@@ -124,11 +105,11 @@ public final class MarkdownSyntax {
         set(scheme, TokenTypes.COMMENT_DOCUMENTATION, muted, base);
         set(scheme, TokenTypes.WHITESPACE, null, base);
         set(scheme, TokenTypes.MARKUP_TAG_DELIMITER, muted, mono);
-        set(scheme, TokenTypes.MARKUP_TAG_NAME, readable(HTML_TAG), mono);
-        set(scheme, TokenTypes.MARKUP_TAG_ATTRIBUTE, readable(HTML_ATTRIBUTE), mono);
-        set(scheme, TokenTypes.MARKUP_TAG_ATTRIBUTE_VALUE, readable(HTML_VALUE), mono);
+        set(scheme, TokenTypes.MARKUP_TAG_NAME, UiTheme.syntaxHtmlTag(), mono);
+        set(scheme, TokenTypes.MARKUP_TAG_ATTRIBUTE, UiTheme.syntaxHtmlAttribute(), mono);
+        set(scheme, TokenTypes.MARKUP_TAG_ATTRIBUTE_VALUE, UiTheme.syntaxHtmlValue(), mono);
         set(scheme, TokenTypes.MARKUP_COMMENT, muted, italic);
-        set(scheme, TokenTypes.MARKUP_ENTITY_REFERENCE, readable(HTML_TAG), mono);
+        set(scheme, TokenTypes.MARKUP_ENTITY_REFERENCE, UiTheme.syntaxHtmlTag(), mono);
 
         // The fonts above are new even when the colours are not; asking the widget to adopt the
         // scheme is what refreshes its cached font metrics and line height.
@@ -137,10 +118,6 @@ public final class MarkdownSyntax {
 
     static int headingType(int level) {
         return HEADING_1 + Math.max(0, Math.min(5, level - 1));
-    }
-
-    private static Color readable(Color hue) {
-        return UiPalette.readable(hue);
     }
 
     /**

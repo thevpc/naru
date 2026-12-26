@@ -203,6 +203,23 @@ class HoverFaderTest {
         return new Color(image.getRGB(x, 20) & 0xFFFFFF);
     }
 
+    @Test
+    void reduceMotionCrossesInstantlyWithoutRunningTheFadeClock() throws Exception {
+        boolean original = net.thevpc.naru.desktop.NaruDesktop.reduceMotion();
+        try {
+            net.thevpc.naru.desktop.NaruDesktop.setReduceMotion(true);
+            JPanel row = new JPanel();
+            install(row);
+            move(row, true);
+            assertEquals(1f, ask(() -> HoverFader.level(row)), "no fade when motion is reduced");
+            assertFalse(ask(() -> HoverFader.fading(row)), "and no timer left watching");
+            move(row, false);
+            assertEquals(0f, ask(() -> HoverFader.level(row)));
+        } finally {
+            net.thevpc.naru.desktop.NaruDesktop.setReduceMotion(original);
+        }
+    }
+
     private static <T> T ask(Callable<T> work) throws Exception {
         final Object[] box = new Object[1];
         SwingUtilities.invokeAndWait(() -> {

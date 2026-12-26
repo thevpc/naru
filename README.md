@@ -174,7 +174,6 @@ Architecture deep-dives live in [`documentation/architecture/`](documentation/ar
 
 - [ ] **Extension-declared model registration parameters** — provider-owned parameter
   declarations across core, CLI and desktop.
-- [ ] **Desktop UX refresh** — visual system, themes and accessibility.
 - [ ] **Live provider verification** — credential-backed checks where credentials are
   available; unavailable providers remain explicitly unverified.
 

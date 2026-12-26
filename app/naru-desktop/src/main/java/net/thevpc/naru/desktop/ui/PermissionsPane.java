@@ -86,7 +86,7 @@ public final class PermissionsPane extends JPanel implements PermissionsModel.Li
         list.addListSelectionListener(e -> showDetail());
         UiFonts.apply(note, UiFonts.CAPTION, Font.PLAIN);
         note.getAccessibleContext().setAccessibleName("Policy note");
-        note.setForeground(Color.GRAY);
+        note.setForeground(UiTheme.textMuted());
         note.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
 
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
@@ -380,12 +380,12 @@ public final class PermissionsPane extends JPanel implements PermissionsModel.Li
             head.setText((index + 1) + ". " + PermissionsText.rowHead(r.rule()));
             detail.setText(PermissionsText.rowDetail(r.rule()));
             Color base = r.rule().effect() == NaruAccessEffect.DENY
-                    ? new Color(190, 80, 70) : new Color(60, 140, 90);
+                    ? UiTheme.danger() : UiTheme.success();
             Color selectionFg = l.getSelectionForeground();
-            Color hue = selected ? selectionFg : (dark(l) ? lighten(base) : base);
+            Color hue = selected ? selectionFg : base;
             Color normal = selected ? selectionFg : l.getForeground();
             if (!r.rule().enabled() && !selected) {
-                hue = dark(l) ? Color.LIGHT_GRAY : Color.GRAY;
+                hue = UiTheme.textFaint();
                 normal = hue;
             }
             head.setForeground(hue);
@@ -394,15 +394,6 @@ public final class PermissionsPane extends JPanel implements PermissionsModel.Li
             return this;
         }
 
-        private boolean dark(JList<?> l) {
-            Color c = l.getBackground();
-            return c.getRed() + c.getGreen() + c.getBlue() < 384;
-        }
-
-        private Color lighten(Color c) {
-            return new Color(Math.min(255, c.getRed() + 90), Math.min(255, c.getGreen() + 90),
-                    Math.min(255, c.getBlue() + 90));
-        }
     }
 
     /**

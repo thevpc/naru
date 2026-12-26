@@ -158,7 +158,7 @@ public final class WorkbenchPane extends JPanel {
     private void colorize(String text) {
         StyledDocument d = fileView.getStyledDocument(); StyleContext sc = StyleContext.getDefaultStyleContext(); d.setCharacterAttributes(0, d.getLength(), sc.getStyle(StyleContext.DEFAULT_STYLE), true);
         Style kw = fileView.addStyle("kw", null), str = fileView.addStyle("str", null), comment = fileView.addStyle("comment", null);
-        StyleConstants.setForeground(kw, new Color(130, 70, 180)); StyleConstants.setBold(kw, true); StyleConstants.setForeground(str, new Color(40, 130, 80)); StyleConstants.setForeground(comment, Color.GRAY);
+        StyleConstants.setForeground(kw, UiTheme.syntaxOptionValue()); StyleConstants.setBold(kw, true); StyleConstants.setForeground(str, UiTheme.syntaxString()); StyleConstants.setForeground(comment, UiTheme.syntaxComment());
         apply(d, text, "\\b(class|interface|enum|public|private|protected|static|final|void|int|long|boolean|if|else|for|while|return|new|import|package|try|catch|throw|extends|implements|var)\\b", kw);
         apply(d, text, "\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'", str); apply(d, text, "//[^\\n]*|/\\*[\\s\\S]*?\\*/", comment);
     }
