@@ -133,7 +133,8 @@ public class NaruStartDirective extends NaruDirectiveBase {
                                 spec.spawnKind(r.spawnKind());
                             }
                             stmts.addAll(r.statements());
-                            if (r.isAgent() && (r.contract() == null || r.contract().isEmpty())) {
+                            if (r.isAgent() && !r.profile()
+                                    && (r.contract() == null || r.contract().isEmpty())) {
                                 fail(task, failed, "agent file '%s' has no spawn contract in its front-matter "
                                         + "(expected { requires: \"...\", skills: [...] })", r.agentPath());
                                 return;

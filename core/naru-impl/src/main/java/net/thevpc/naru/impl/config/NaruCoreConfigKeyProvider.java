@@ -47,7 +47,15 @@ public class NaruCoreConfigKeyProvider implements NaruConfigKeyProvider {
                 NaruConfigKey.of(NaruModelPolicy.DENY_MODELS,
                         "comma-separated provider/model keys refused individually"),
                 NaruConfigKey.of(NaruModelPolicy.LOCAL_ONLY,
-                        "allow only models served from a local endpoint").withValues("true", "false")
+                        "allow only models served from a local endpoint").withValues("true", "false"),
+                NaruConfigKey.of("naru.snapshots.enabled",
+                        "snapshot project files with each committed session version").withValues("true", "false"),
+                NaruConfigKey.of("naru.snapshots.maxFiles",
+                        "maximum files captured in one project snapshot; larger trees skip the snapshot"),
+                NaruConfigKey.of("naru.snapshots.maxBytes",
+                        "maximum bytes captured in one project snapshot; larger trees skip the snapshot"),
+                NaruConfigKey.of("references",
+                        "named external path references: map of alias to path or {path, description}")
         );
     }
 }

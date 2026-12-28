@@ -72,6 +72,8 @@ public class NaruInteractiveDeliverTest {
 
     private static class CountingProtocol implements NaruModelProtocol {
         final AtomicInteger calls = new AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<NaruModelRequest> lastRequest =
+                new java.util.concurrent.atomic.AtomicReference<>();
 
         @Override
         public String providerName() {
@@ -80,6 +82,7 @@ public class NaruInteractiveDeliverTest {
 
         @Override
         public NaruResponse chat(NaruModelRequest request, NaruModelContext context) {
+            lastRequest.set(request);
             calls.incrementAndGet();
             NaruResponse r = new NaruResponse();
             r.setMessage(NaruMessage.assistant("answer " + calls.get()));
@@ -243,6 +246,11 @@ public class NaruInteractiveDeliverTest {
     }
 
     private static NaruSession buildSession(NPath dir, String id, RecordingInteraction host) {
+        return buildSession(dir, id, host, new CountingProtocol());
+    }
+
+    private static NaruSession buildSession(NPath dir, String id, RecordingInteraction host,
+                                            CountingProtocol protocol) {
         NaruWorkspace agent = NaruWorkspace.of();
         agent.projectDirectory(dir);
         NaruSession session = agent.newSession()
@@ -260,7 +268,7 @@ public class NaruInteractiveDeliverTest {
                 .task(NaruTaskSpec.of().statements(new String[0]).model("fake/fake-model"))
                 .interactive()
                 .build();
-        session.registry().registerModelProvider(new FakeProvider(new CountingProtocol()));
+        session.registry().registerModelProvider(new FakeProvider(protocol));
         return session;
     }
 
@@ -288,6 +296,35 @@ public class NaruInteractiveDeliverTest {
                 "the model call (assistant answer or a re-asked prompt)");
         Assertions.assertTrue(hasAssistantAnswer(task),
                 "a delivered line must produce an assistant answer: history=" + task.history());
+        session.stop();
+    }
+
+    @Test
+    public void aLineWithImagesDeliveredToAFreshParkedTaskReachesTheModel() throws Exception {
+        NPath dir = NPath.ofTempFolder("naru-deliver-images-" + System.nanoTime());
+        RecordingInteraction host = new RecordingInteraction();
+        CountingProtocol protocol = new CountingProtocol();
+        NaruSession session = buildSession(dir, UUID.randomUUID().toString(), host, protocol);
+        session.start();
+        await(() -> host.prompts.get() >= 1, "the interactive task to park on the prompt");
+
+        String png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk";
+        session.deliverInput("what is in this image?", List.of(png));
+
+        NaruTask task = session.findTask(session.foregroundTaskId()).orNull();
+        Assertions.assertNotNull(task);
+        await(() -> hasAssistantAnswer(task) || host.prompts.get() >= 2,
+                "the model call with the image");
+        Assertions.assertTrue(hasAssistantAnswer(task), "history=" + task.history());
+        NaruMessage user = task.history().stream()
+                .filter(m -> m.getRole() == net.thevpc.naru.api.agent.NaruRole.user)
+                .filter(m -> m.getImages() != null && m.getImages().contains(png))
+                .findFirst().orElse(null);
+        Assertions.assertNotNull(user, "the delivered image must be attached to the user message");
+        Assertions.assertTrue(protocol.lastRequest != null
+                        && protocol.lastRequest.get().messages().stream()
+                        .anyMatch(m -> m.getImages() != null && m.getImages().contains(png)),
+                "the model request must carry the image");
         session.stop();
     }
 

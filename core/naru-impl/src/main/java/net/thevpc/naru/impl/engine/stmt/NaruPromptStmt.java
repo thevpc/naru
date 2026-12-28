@@ -9,6 +9,7 @@ import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.model.*;
 import net.thevpc.naru.api.stmt.NaruStatement;
 import net.thevpc.naru.impl.engine.stmt.shared.NaruStatementHelper;
+import net.thevpc.nuts.elem.NArrayElementBuilder;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NListContainerElement;
 import net.thevpc.nuts.elem.NObjectElementBuilder;
@@ -54,10 +55,20 @@ public class NaruPromptStmt extends NaruStatement implements Cloneable {
     private static final Pattern VARIABLE = Pattern.compile("(\\$?)\\$(?:\\{([^{}]+)\\}|([A-Za-z_][A-Za-z0-9_]*))");
 
     private final String prompt;
+    private List<String> images = List.of();
 
     public NaruPromptStmt(String prompt) {
         super(Type.PROMPT);
         this.prompt = prompt;
+    }
+
+    public NaruPromptStmt images(List<String> images) {
+        this.images = images == null ? List.of() : List.copyOf(images);
+        return this;
+    }
+
+    public List<String> images() {
+        return images;
     }
 
     /**
@@ -75,6 +86,14 @@ public class NaruPromptStmt extends NaruStatement implements Cloneable {
         super(Type.PROMPT, element);
         NListContainerElement lc = element.asListContainer().get();
         this.prompt = lc.get("prompt").flatMap(NElement::asStringValue).orNull();
+        NElement imgEl = lc.get("images").orNull();
+        if (imgEl != null && imgEl.isAnyArray()) {
+            List<String> list = new java.util.ArrayList<>();
+            for (NElement item : imgEl.asArray().get()) {
+                item.asStringValue().ifPresent(list::add);
+            }
+            this.images = List.copyOf(list);
+        }
     }
 
     @Override
@@ -83,7 +102,24 @@ public class NaruPromptStmt extends NaruStatement implements Cloneable {
         if (!NBlankable.isBlank(prompt)) {
             a.set("prompt", NElement.ofString(prompt));
         }
+        if (!images.isEmpty()) {
+            NArrayElementBuilder arr = NArrayElementBuilder.of();
+            for (String image : images) arr.add(image);
+            a.set("images", arr.build());
+        }
         return a;
+    }
+
+    private NaruMessage userMessage(NaruTask task, String what) {
+        String text = expandVariables(prompt, task);
+        if (text == null) text = "";
+        if (images.isEmpty()) {
+            return NaruMessage.user(text);
+        }
+        if (NBlankable.isBlank(text) && what != null) {
+            text = what;
+        }
+        return NaruMessage.userWithImages(NMsg.ofP(text), images);
     }
 
     @Override
@@ -92,8 +128,8 @@ public class NaruPromptStmt extends NaruStatement implements Cloneable {
             NMsg message = NMsg.ofC("No model is selected. Choose one yourself with /model list and /model use <key>, then submit your request again.").asError();
             // The request is part of the conversation even though nothing answered it: without it,
             // a reopened session showed the failure with no question above it.
-            if (!NBlankable.isBlank(prompt)) {
-                task.addHistory(NaruMessage.user(expandVariables(prompt, task)));
+            if (!NBlankable.isBlank(prompt) || !images.isEmpty()) {
+                task.addHistory(userMessage(task, "Please review the attached image(s)."));
             }
             task.addHistory(NaruMessage.engine(message));
             task.frame().lastResult(NaruStmtResult.ofError(message));
@@ -104,10 +140,10 @@ public class NaruPromptStmt extends NaruStatement implements Cloneable {
                 NMsg.ofStyledPrimary8("\uD83E\uDDE0"),
                 task.model().toText()
         ).asFine().withIntent(NMsgIntent.SETTINGS)));
-        if (!NBlankable.isBlank(prompt)) {
+        if (!NBlankable.isBlank(prompt) || !images.isEmpty()) {
             // expanded when the line runs, not when it is parsed, so a routine sees the
             // arguments it was called with; history keeps what the model was actually sent
-            task.addHistory(NaruMessage.user(expandVariables(prompt, task)));
+            task.addHistory(userMessage(task, "Please review the attached image(s)."));
         }
         NaruResponse response;
         try {

@@ -11,7 +11,9 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JSlider;
+import javax.swing.JTextField;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.FlowLayout;
@@ -42,6 +44,13 @@ public final class SettingsPane extends JPanel {
     public SettingsPane(String selectedTheme, Consumer<String> onThemeChanged, int selectedFontScale,
                         IntConsumer onFontScaleChanged, Runnable back, Supplier<NaruWorkspace> workspace,
                         Supplier<NaruSession> liveSession) {
+        this(selectedTheme, onThemeChanged, selectedFontScale, onFontScaleChanged, back,
+                workspace, liveSession, null);
+    }
+
+    public SettingsPane(String selectedTheme, Consumer<String> onThemeChanged, int selectedFontScale,
+                        IntConsumer onFontScaleChanged, Runnable back, Supplier<NaruWorkspace> workspace,
+                        Supplier<NaruSession> liveSession, Runnable onKeybindsChanged) {
         super(new BorderLayout());
         setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_5, UiTheme.SPACE_5,
                 UiTheme.SPACE_5, UiTheme.SPACE_5));
@@ -75,7 +84,7 @@ public final class SettingsPane extends JPanel {
         JPanel pageArea = new JPanel(cards);
 
         pageArea.add(appearance(selectedTheme, onThemeChanged, selectedFontScale, onFontScaleChanged), "Appearance");
-        pageArea.add(sessions(), "Sessions");
+        pageArea.add(sessions(onKeybindsChanged), "Sessions");
         ModelProvidersPane modelsPane = new ModelProvidersPane(() -> {
             NaruWorkspace w = workspace.get();
             return w == null ? null : w.projectDirectory();
@@ -191,17 +200,81 @@ public final class SettingsPane extends JPanel {
         return appearance;
     }
 
-    private static JPanel sessions() {
-        JPanel panel = new JPanel(new BorderLayout(0, UiTheme.SPACE_2));
+    private static JPanel sessions(Runnable onKeybindsChanged) {
+        JPanel panel = new JPanel(new BorderLayout(0, UiTheme.SPACE_3));
         panel.setBorder(BorderFactory.createEmptyBorder(UiTheme.SPACE_4, UiTheme.SPACE_4,
                 UiTheme.SPACE_4, UiTheme.SPACE_4));
         JLabel heading = new JLabel("Sessions");
         UiFonts.apply(heading, UiFonts.SUBTITLE, Font.BOLD);
-        JLabel note = new JLabel("Ctrl+N starts a new session · F2 renames the selected one · Ctrl+L focuses the composer.");
+        JLabel note = new JLabel("<html>Keyboard shortcuts are editable as Swing key strings, e.g. "
+                + "<b>control N</b>, <b>control shift F</b> or <b>F2</b>.</html>");
         UiFonts.apply(note, UiFonts.BODY, Font.PLAIN);
         note.setForeground(UiTheme.textMuted());
-        panel.add(heading, BorderLayout.NORTH);
-        panel.add(note, BorderLayout.CENTER);
+        JPanel top = new JPanel(new BorderLayout(0, UiTheme.SPACE_2));
+        top.add(heading, BorderLayout.NORTH);
+        top.add(note, BorderLayout.SOUTH);
+        panel.add(top, BorderLayout.NORTH);
+
+        JPanel grid = new JPanel(new GridLayout(0, 2, UiTheme.SPACE_3, UiTheme.SPACE_2));
+        java.util.Map<String, JTextField> fields = new java.util.LinkedHashMap<>();
+        for (net.thevpc.naru.desktop.DesktopKeybinds.Binding b
+                : net.thevpc.naru.desktop.DesktopKeybinds.bindings().values()) {
+            JLabel label = new JLabel(b.label());
+            UiFonts.apply(label, UiFonts.BODY, Font.PLAIN);
+            JTextField field = new JTextField(net.thevpc.naru.desktop.DesktopKeybinds.displayStroke(b.action()));
+            field.setName("naru-keybind-" + b.action());
+            field.getAccessibleContext().setAccessibleName(b.label() + " shortcut");
+            UiFonts.apply(field, UiFonts.BODY, Font.PLAIN);
+            label.setLabelFor(field);
+            fields.put(b.action(), field);
+            grid.add(label);
+            grid.add(field);
+        }
+        JLabel status = new JLabel(" ");
+        UiFonts.apply(status, UiFonts.CAPTION, Font.PLAIN);
+        status.setForeground(UiTheme.textMuted());
+        JButton save = new JButton("Save shortcuts");
+        save.setName("naru-keybind-save");
+        JButton reset = new JButton("Reset shortcuts");
+        reset.setName("naru-keybind-reset");
+        save.addActionListener(e -> {
+            for (var entry : fields.entrySet()) {
+                net.thevpc.naru.desktop.DesktopKeybinds.KeystrokeParse parsed =
+                        net.thevpc.naru.desktop.DesktopKeybinds.parseResult(entry.getValue().getText());
+                if (!parsed.ok()) {
+                    status.setText(parsed.error());
+                    status.setForeground(UiTheme.danger());
+                    return;
+                }
+            }
+            for (var entry : fields.entrySet()) {
+                net.thevpc.naru.desktop.DesktopKeybinds.set(entry.getKey(), entry.getValue().getText());
+            }
+            status.setText("Shortcuts saved.");
+            status.setForeground(UiTheme.success());
+            if (onKeybindsChanged != null) onKeybindsChanged.run();
+        });
+        reset.addActionListener(e -> {
+            net.thevpc.naru.desktop.DesktopKeybinds.resetAll();
+            for (var entry : fields.entrySet()) {
+                entry.getValue().setText(net.thevpc.naru.desktop.DesktopKeybinds.displayStroke(entry.getKey()));
+            }
+            status.setText("Shortcuts reset to defaults.");
+            status.setForeground(UiTheme.textMuted());
+            if (onKeybindsChanged != null) onKeybindsChanged.run();
+        });
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        buttons.add(save);
+        buttons.add(reset);
+        JPanel editor = new JPanel(new BorderLayout(0, UiTheme.SPACE_2));
+        editor.add(grid, BorderLayout.NORTH);
+        JPanel foot = new JPanel(new BorderLayout(0, UiTheme.SPACE_1));
+        foot.add(buttons, BorderLayout.NORTH);
+        foot.add(status, BorderLayout.SOUTH);
+        editor.add(foot, BorderLayout.SOUTH);
+        JScrollPane scroll = new JScrollPane(editor);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        panel.add(scroll, BorderLayout.CENTER);
         return panel;
     }
 

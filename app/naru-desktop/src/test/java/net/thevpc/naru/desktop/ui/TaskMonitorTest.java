@@ -25,6 +25,7 @@ import javax.swing.SwingUtilities;
 import java.awt.GraphicsEnvironment;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -374,6 +375,63 @@ class TaskMonitorTest {
                 "a terminal task is either gone from the monitor or drawn with its buttons off: "
                         + state);
         onEdt(pane::dispose);
+    }
+
+    /**
+     * The monitor's detail line starts at "Model: resolving…"; the background lookup must
+     * notify the model when it settles, or the pane keeps that placeholder until an unrelated
+     * task status change happens.
+     */
+    @Test
+    @Order(5)
+    void resolvingTheModelLabelNotifiesThePane() throws Exception {
+        NaruTask probe = model.session().newTask(NaruTaskSpec.of()
+                .name("probe-label").statements("/print label"));
+        onEdt(model::refreshNow);
+        AtomicInteger changes = new AtomicInteger();
+        NaruSessionModel.Listener listener = changes::incrementAndGet;
+        onEdt(() -> model.addListener(listener));
+        try {
+            NaruSessionModel.TaskDetail first = onEdtReturn(() -> model.taskDetail(probe.id()));
+            assertNotNull(first);
+            long settle = System.currentTimeMillis() + 20_000;
+            while (model.isTaskModelLabelPending(probe.id()) && System.currentTimeMillis() < settle) {
+                Thread.sleep(50);
+            }
+            assertFalse(model.isTaskModelLabelPending(probe.id()),
+                    "the label worker never answered for #" + probe.id());
+            long deadline = System.currentTimeMillis() + 3_000;
+            while (changes.get() == 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            assertTrue(changes.get() > 0,
+                    "the label worker must publish a change so the detail line stops saying resolving");
+            NaruSessionModel.TaskDetail settled = onEdtReturn(() -> model.taskDetail(probe.id()));
+            assertNotNull(settled);
+            String label = settled.model();
+            assertTrue(label == null || !label.contains("resolving"),
+                    "the detail line reads a settled label: " + label);
+
+            // The monitor itself must stop showing the placeholder once the lookup settles,
+            // including when the settle notification raced the pane's own detail read.
+            TaskPane monitor = onEdtReturn(() -> new TaskPane(model));
+            try {
+                onEdt(() -> monitor.selectTask(probe.id()));
+                long paneDeadline = System.currentTimeMillis() + 5_000;
+                while (System.currentTimeMillis() < paneDeadline
+                        && onEdtReturn(monitor::detailText).contains("resolving")) {
+                    Thread.sleep(25);
+                }
+                String shown = onEdtReturn(monitor::detailText);
+                assertFalse(shown.contains("resolving"),
+                        "the task monitor detail must not stay on the resolving placeholder: " + shown);
+            } finally {
+                onEdt(monitor::dispose);
+            }
+        } finally {
+            onEdt(() -> model.removeListener(listener));
+            onEdt(() -> model.taskAction(probe.id(), TaskAction.KILL));
+        }
     }
 
     /**

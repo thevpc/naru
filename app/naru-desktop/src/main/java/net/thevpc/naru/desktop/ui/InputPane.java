@@ -8,6 +8,7 @@ import net.thevpc.naru.api.registry.NaruLineCompletion;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.desktop.model.InputPrompt;
 import net.thevpc.naru.desktop.model.NaruSessionModel;
+import net.thevpc.naru.desktop.util.MessageAttachments;
 import net.thevpc.naru.desktop.util.MsgText;
 
 import javax.swing.BorderFactory;
@@ -26,6 +27,7 @@ import java.awt.Color;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.event.ActionEvent;
+import java.nio.file.Files;
 
 /**
  * Task conversation composer with model/mode selectors, attachments, completion, and input history.
@@ -60,6 +62,8 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
      */
     private boolean modeSyncRunning;
     private final JButton attach = new JButton(IconFactory.of(IconFactory.Kind.ATTACH));
+    private final JPanel attachmentStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+    private final java.util.List<java.nio.file.Path> attachedFiles = new java.util.ArrayList<>();
     private final TagStrip tagStrip;
     private final JPanel promptPanel = new JPanel(new BorderLayout());
     private final JLabel promptQuestion = new JLabel(" ");
@@ -105,7 +109,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         model.setMargin(new java.awt.Insets(2, 8, 2, 8));
         attach.putClientProperty("JButton.buttonType", "toolBarButton");
         attach.setMargin(new java.awt.Insets(2, 6, 2, 6));
-        attach.setToolTipText("Attach a file to the message");
+        attach.setToolTipText("Attach files or images to the message");
         attach.getAccessibleContext().setAccessibleName("Attach");
 
         JPanel composerCard = new JPanel(new BorderLayout(0, 4)) {
@@ -152,6 +156,8 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         promptChoices.setOpaque(false);
         promptPanel.add(promptQuestion, BorderLayout.NORTH);
         promptPanel.add(promptChoices, BorderLayout.SOUTH);
+        attachmentStrip.setOpaque(false);
+        attachmentStrip.setVisible(false);
 
         JPanel tools = new JPanel(new BorderLayout());
         tools.setOpaque(false);
@@ -174,19 +180,13 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
                 refreshModes();
             }
         });
-        attach.setToolTipText("Attach files to this task conversation");
+        attach.setToolTipText("Attach files or images to this task conversation");
         thinking.setToolTipText("Thinking for the selected task — the model decides which choices are offered");
         thinking.setOpaque(false);
         UiFonts.apply(inputMode, UiFonts.CAPTION, Font.BOLD);
         inputMode.setForeground(UiPalette.muted());
         inputMode.getAccessibleContext().setAccessibleName("Input mode");
-        attach.addActionListener(e -> {
-            javax.swing.JFileChooser chooser = new javax.swing.JFileChooser();
-            chooser.setMultiSelectionEnabled(true);
-            if (chooser.showOpenDialog(this) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                attach.setText(chooser.getSelectedFiles().length + " attached");
-            }
-        });
+        attach.addActionListener(e -> chooseAttachments());
         left.add(model);
         left.add(agentMode);
         left.add(thinking);
@@ -204,7 +204,11 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         right.add(send);
         tools.add(right, BorderLayout.EAST);
 
-        composerCard.add(promptPanel, BorderLayout.NORTH);
+        JPanel northStack = new JPanel(new BorderLayout(0, 4));
+        northStack.setOpaque(false);
+        northStack.add(attachmentStrip, BorderLayout.NORTH);
+        northStack.add(promptPanel, BorderLayout.CENTER);
+        composerCard.add(northStack, BorderLayout.NORTH);
         composerCard.add(scroller, BorderLayout.CENTER);
         composerCard.add(tools, BorderLayout.SOUTH);
         // the tag strip rides above the card, not inside it: the rounded card is the keyboard's
@@ -408,7 +412,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         }
         String line = area.composerText();
         NaruInputRequest r = shownFor;
-        if (line.isEmpty()) {
+        if (line.isEmpty() && attachedFiles.isEmpty()) {
             return;
         }
         // A directive is not a message. Route it to the engine as a statement now — even while
@@ -435,6 +439,25 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             });
             return;
         }
+        String outgoing = line;
+        java.util.List<String> images = java.util.List.of();
+        if (!attachedFiles.isEmpty()) {
+            try {
+                java.util.List<java.nio.file.Path> textFiles = MessageAttachments.textAttachments(attachedFiles);
+                java.util.List<java.nio.file.Path> imageFiles = MessageAttachments.imageAttachments(attachedFiles);
+                if (!textFiles.isEmpty()) {
+                    outgoing = MessageAttachments.compose(line, textFiles);
+                }
+                images = MessageAttachments.encodeImages(imageFiles);
+                if (outgoing.isBlank() && !images.isEmpty()) {
+                    outgoing = "Please review the attached image(s).";
+                }
+            } catch (MessageAttachments.AttachmentException ex) {
+                reason.setText("<html><i>" + escape(ex.getMessage()) + "</i></html>");
+                reason.setForeground(UiTheme.danger());
+                return;
+            }
+        }
         boolean accepted;
         // ask submit() where the line belongs: a restored session parks its conversation task on
         // input without ever handing us a request, and a queue nobody drains looks like a dropped
@@ -442,17 +465,24 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         long answerTarget = session.answerTargetTaskId();
         if (r != null) {
             clearPrompt();
-            session.echoAndDeliver(line, r);
+            session.echoAndDeliver(outgoing, images, r);
             accepted = true;
         } else if (session.canAcceptInput()
                 && (answerTarget < 0 || selectedTaskId <= 0 || selectedTaskId == answerTarget)) {
-            session.submit(line);
+            session.submit(outgoing, images);
             accepted = true;
+        } else if (images.isEmpty()) {
+            accepted = queueDraft(outgoing);
         } else {
-            accepted = queueDraft();
+            accepted = false;
+            reason.setText("<html><i>Image attachments cannot be queued while the agent is working; send when it asks for input.</i></html>");
+            reason.setForeground(UiTheme.danger());
         }
         if (accepted) {
             area.clearForSend();
+            if (!attachedFiles.isEmpty()) {
+                clearAttachments();
+            }
         } else {
             // Never clear a message that no task accepted. The old path dropped it on the
             // floor and looked exactly like a successful send.
@@ -470,8 +500,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         });
     }
 
-    private boolean queueDraft() {
-        String draft = area.composerText();
+    private boolean queueDraft(String draft) {
         NaruTask task = queueTargetTask();
         if (draft.isBlank() || task == null) return false;
         try {
@@ -584,8 +613,11 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         NaruTask foreground = foregroundTask();
         boolean canQueue = session.isRunning() && task != null && !task.isCompleted();
         area.setEnabled(session.isRunning());
-        boolean hasText = !area.composerText().isBlank();
-        boolean directive = hasText && NaruSessionModel.isDirective(area.composerText());
+        String text = area.composerText();
+        boolean hasText = !text.isBlank();
+        boolean hasAttachments = !attachedFiles.isEmpty();
+        boolean hasInput = hasText || hasAttachments;
+        boolean directive = hasText && NaruSessionModel.isDirective(text);
         boolean busy = false;
         try {
             busy = foreground != null && !foreground.isCompleted()
@@ -602,8 +634,8 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         // action rather than being mistaken for something to enqueue.
         if (directive && session.isRunning()) composerAction = ComposerAction.RUN;
         else if (can) composerAction = ComposerAction.SEND;
-        else if (busy && !hasText) composerAction = ComposerAction.STOP;
-        else if (canQueue && hasText) composerAction = ComposerAction.ENQUEUE;
+        else if (busy && !hasInput) composerAction = ComposerAction.STOP;
+        else if (canQueue && hasInput) composerAction = ComposerAction.ENQUEUE;
         else composerAction = ComposerAction.DISABLED;
         send.setEnabled(composerAction != ComposerAction.DISABLED);
         // Icon only, never a word: the tools row has to survive an interface size that doubles the
@@ -647,7 +679,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
             reason.setText(" ");
         } else {
             if (canQueue)
-                why = hasText ? "Agent is working. This message will be enqueued." : "Agent is working. Stop is available.";
+                why = hasInput ? "Agent is working. This message will be enqueued." : "Agent is working. Stop is available.";
             else if (pending != null && !matchesTask)
                 why = "Select task #" + pending.task().id() + " to answer its question";
             reason.setText("<html><i>" + escape(why) + "</i></html>");
@@ -1461,6 +1493,160 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
     /**
      * Prompt the user to look at the transcript when output stops mid-turn.
      */
+    private void chooseAttachments() {
+        if (attachedFiles.size() >= MessageAttachments.MAX_FILES) {
+            DesktopDialog.showMessage(SwingUtilities.getWindowAncestor(this), "Attach files",
+                    "At most " + MessageAttachments.MAX_FILES + " files can be attached to one message.");
+            return;
+        }
+        javax.swing.JFileChooser chooser = new javax.swing.JFileChooser();
+        chooser.setDialogTitle("Attach files or images");
+        chooser.setMultiSelectionEnabled(true);
+        if (session.sessionDir() != null) {
+            java.io.File start = new java.io.File(session.sessionDir().toString());
+            if (start.isDirectory()) {
+                chooser.setCurrentDirectory(start);
+            }
+        }
+        if (chooser.showOpenDialog(this) != javax.swing.JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        String firstError = null;
+        for (java.io.File selected : chooser.getSelectedFiles()) {
+            String error = addAttachment(selected.toPath());
+            if (error != null && firstError == null) {
+                firstError = error;
+            }
+        }
+        refreshAttachmentStrip();
+        updateEnabledState();
+        if (firstError != null) {
+            DesktopDialog.showMessage(SwingUtilities.getWindowAncestor(this), "Attach files", firstError);
+        }
+    }
+
+    /**
+     * Add a file to the pending attachment list. Returns null on success, otherwise a message
+     * explaining why it was refused. Package-visible so headless tests can exercise the same
+     * path the chooser uses without opening a dialog.
+     */
+    String addAttachment(java.nio.file.Path file) {
+        if (file == null) {
+            return "No file selected.";
+        }
+        java.nio.file.Path normalized = file.toAbsolutePath().normalize();
+        if (attachedFiles.contains(normalized)) {
+            return null;
+        }
+        if (attachedFiles.size() >= MessageAttachments.MAX_FILES) {
+            return "At most " + MessageAttachments.MAX_FILES + " files can be attached to one message.";
+        }
+        try {
+            MessageAttachments.validateAttachment(normalized);
+            boolean image = MessageAttachments.isImageFile(normalized);
+            if (image) {
+                long imageCount = 0;
+                long total = Files.size(normalized);
+                for (java.nio.file.Path existing : attachedFiles) {
+                    if (MessageAttachments.isImageFile(existing)) {
+                        imageCount++;
+                        total += Files.size(existing);
+                    }
+                }
+                if (imageCount >= MessageAttachments.MAX_IMAGES) {
+                    return "At most " + MessageAttachments.MAX_IMAGES + " images can be attached to one message.";
+                }
+                if (total > MessageAttachments.MAX_IMAGE_TOTAL_BYTES) {
+                    return "Attached images total more than "
+                            + MessageAttachments.MAX_IMAGE_TOTAL_BYTES / (1024 * 1024) + " MB.";
+                }
+            } else {
+                long total = Files.size(normalized);
+                for (java.nio.file.Path existing : attachedFiles) {
+                    if (!MessageAttachments.isImageFile(existing)) {
+                        total += Files.size(existing);
+                    }
+                }
+                if (total > MessageAttachments.MAX_TOTAL_BYTES) {
+                    return "Attached files total more than "
+                            + MessageAttachments.MAX_TOTAL_BYTES / 1024 + " KB. Remove a file or use the file read tools.";
+                }
+            }
+        } catch (MessageAttachments.AttachmentException ex) {
+            return ex.getMessage();
+        } catch (java.io.IOException ex) {
+            return "Could not read " + normalized.getFileName() + ": " + ex.getMessage();
+        }
+        attachedFiles.add(normalized);
+        refreshAttachmentStrip();
+        updateEnabledState();
+        return null;
+    }
+
+    void removeAttachment(int index) {
+        if (index >= 0 && index < attachedFiles.size()) {
+            attachedFiles.remove(index);
+            refreshAttachmentStrip();
+            updateEnabledState();
+        }
+    }
+
+    private void clearAttachments() {
+        if (attachedFiles.isEmpty()) {
+            return;
+        }
+        attachedFiles.clear();
+        refreshAttachmentStrip();
+    }
+
+    private void refreshAttachmentStrip() {
+        attachmentStrip.removeAll();
+        for (int i = 0; i < attachedFiles.size(); i++) {
+            final int index = i;
+            java.nio.file.Path file = attachedFiles.get(i);
+            JButton chip = new JButton(file.getFileName() + "  ×");
+            chip.setToolTipText(file.toString() + (MessageAttachments.isImageFile(file)
+                    ? " — image attachment, click to remove" : " — click to remove"));
+            chip.putClientProperty("JButton.buttonType", "toolBarButton");
+            chip.setMargin(new java.awt.Insets(1, 6, 1, 6));
+            chip.setForeground(UiTheme.textMuted());
+            UiFonts.apply(chip, UiFonts.CAPTION, Font.PLAIN);
+            chip.getAccessibleContext().setAccessibleName("Remove attachment " + file.getFileName());
+            chip.addActionListener(e -> removeAttachment(index));
+            attachmentStrip.add(chip);
+        }
+        attachmentStrip.setVisible(!attachedFiles.isEmpty());
+        if (attachedFiles.isEmpty()) {
+            attach.setText("");
+            attach.setToolTipText("Attach files or images to this task conversation");
+        } else {
+            attach.setText(String.valueOf(attachedFiles.size()));
+            StringBuilder tip = new StringBuilder(attachedFiles.size() == 1 ? "1 file attached:" : attachedFiles.size() + " files attached:");
+            for (java.nio.file.Path file : attachedFiles) {
+                tip.append("\n").append(file.getFileName());
+            }
+            attach.setToolTipText(tip.toString());
+        }
+        revalidate();
+        repaint();
+    }
+
+    int attachmentCount() {
+        return attachedFiles.size();
+    }
+
+    java.util.List<String> attachmentNames() {
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (java.nio.file.Path file : attachedFiles) {
+            names.add(file.getFileName().toString());
+        }
+        return names;
+    }
+
+    String attachmentButtonText() {
+        return attach.getText();
+    }
+
     public void focusInput() {
         area.requestFocusInWindow();
     }
@@ -1477,6 +1663,7 @@ public final class InputPane extends JPanel implements NaruSessionModel.Listener
         model.setForeground(UiTheme.text());
         reason.setForeground(UiTheme.textMuted());
         inputMode.setForeground(UiTheme.textMuted());
+        refreshAttachmentStrip();
         refreshComposerFocus();
         if (composerCard != null) {
             composerCard.repaint();

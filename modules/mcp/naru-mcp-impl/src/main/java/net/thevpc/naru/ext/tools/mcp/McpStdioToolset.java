@@ -11,6 +11,7 @@ import net.thevpc.naru.api.registry.NaruHibernationPolicy;
 import net.thevpc.nuts.elem.NArrayElement;
 import net.thevpc.nuts.elem.NObjectElement;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -51,10 +52,13 @@ public class McpStdioToolset implements NaruToolset {
                 .args(args.toArray(new String[0]))
                 .build();
         client = McpClient.sync(new StdioClientTransport(params)).build();
-        client.initialize();
-        tools = client.listTools().tools().stream()
-                .map(t -> new McpBackedTool(t, client))
-                .collect(Collectors.toList());
+        io.modelcontextprotocol.spec.McpSchema.InitializeResult initialized = client.initialize();
+        List<NaruTool> all = new ArrayList<>(client.listTools().tools().stream()
+                .map(t -> (NaruTool) new McpBackedTool(t, client))
+                .collect(Collectors.toList()));
+        all.addAll(McpResourcesAndPrompts.tools(client,
+                initialized == null ? null : initialized.instructions()));
+        tools = all;
     }
 
     @Override

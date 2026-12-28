@@ -37,7 +37,12 @@ public final class NaruSpawnTargets {
      * @param agentPath  the agent {@code .md} path for agent targets, else null
      */
     public record Resolved(List<String> statements, NaruSpawnContract contract,
-                           String spawnKind, NPath agentPath) {
+                           String spawnKind, NPath agentPath, boolean profile) {
+
+        public Resolved(List<String> statements, NaruSpawnContract contract,
+                        String spawnKind, NPath agentPath) {
+            this(statements, contract, spawnKind, agentPath, false);
+        }
 
         public boolean isAgent() {
             return agentPath != null;
@@ -65,7 +70,12 @@ public final class NaruSpawnTargets {
         }
         NPath agentMd = findAgentMd(task, name);
         if (agentMd != null) {
-            return NOptional.of(new Resolved(List.of(), NaruSpawnContract.parse(readFrontMatter(agentMd)), "agent", agentMd));
+            String normalized = agentMd.toString().replace('\\', '/');
+            boolean profile = normalized.contains("/.opencode/agents/")
+                    || normalized.contains("/.opencode/agent/")
+                    || normalized.contains("/opencode/agents/");
+            return NOptional.of(new Resolved(List.of(), NaruSpawnContract.parse(readFrontMatter(agentMd)),
+                    "agent", agentMd, profile));
         }
         return NOptional.ofEmpty();
     }
@@ -85,13 +95,24 @@ public final class NaruSpawnTargets {
         }
         List<NPath> dirs = new ArrayList<>();
         if (task.workingDir() != null) {
+            dirs.add(task.workingDir().resolve(".opencode").resolve("agents"));
+            dirs.add(task.workingDir().resolve(".opencode").resolve("agent"));
             dirs.add(task.workingDir().resolve(".naru").resolve("agent"));
             dirs.add(task.workingDir().resolve(".naru").resolve("local").resolve("agent"));
         }
         if (task.sessionDir() != null && !task.sessionDir().equals(task.workingDir())) {
+            dirs.add(task.sessionDir().resolve(".opencode").resolve("agents"));
+            dirs.add(task.sessionDir().resolve(".opencode").resolve("agent"));
             dirs.add(task.sessionDir().resolve(".naru").resolve("agent"));
             dirs.add(task.sessionDir().resolve(".naru").resolve("local").resolve("agent"));
         }
+        NPath configHome = NPath.ofUserHome().resolve(".config");
+        String xdg = System.getenv("XDG_CONFIG_HOME");
+        if (xdg != null && !xdg.isBlank()) {
+            configHome = NPath.of(xdg);
+        }
+        dirs.add(configHome.resolve("opencode").resolve("agents"));
+        dirs.add(configHome.resolve("opencode").resolve("agent"));
         dirs.add(NPath.ofUserHome().resolve(".naru").resolve("agent"));
         for (NPath dir : dirs) {
             NPath candidate = dir.resolve(fileName);

@@ -20,6 +20,8 @@ import net.thevpc.naru.api.task.NaruTaskStackFrame;
 import net.thevpc.naru.api.task.NaruTaskStackItem;
 import net.thevpc.naru.api.util.NaruExprs;
 import net.thevpc.naru.api.util.NaruUtils;
+import net.thevpc.naru.impl.engine.AgentsInstructions;
+import net.thevpc.naru.impl.engine.ExternalReferences;
 import net.thevpc.naru.impl.engine.NaruSessionImpl;
 import net.thevpc.naru.impl.engine.stmt.*;
 import net.thevpc.naru.impl.engine.stmt.shared.NaruStatementHelper;
@@ -175,6 +177,8 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
     private final Semaphore stepPermit = new Semaphore(0);
     private NaruSchedulerMode schedulerMode = NaruSchedulerMode.AUTO;
     private final List<String> linesDelivered = new ArrayList<>();
+    private final List<List<String>> linesDeliveredImages = new ArrayList<>();
+    private List<String> lastConsumedInputImages = List.of();
     private final Set<String> deliveredInputKeys = new LinkedHashSet<>();
     private NMsg pendingPrompt;
     private NaruIncrementalStmt pendingStatement;
@@ -400,14 +404,31 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
     @Override
     public String consumeInput() {
         if (!linesDelivered.isEmpty()) {
-            return linesDelivered.remove(0);
+            String line = linesDelivered.remove(0);
+            lastConsumedInputImages = linesDeliveredImages.isEmpty()
+                    ? List.of() : linesDeliveredImages.remove(0);
+            return line;
         }
+        lastConsumedInputImages = List.of();
         return null;
     }
 
     @Override
+    public List<String> consumeInputImages() {
+        List<String> out = lastConsumedInputImages == null ? List.of() : lastConsumedInputImages;
+        lastConsumedInputImages = List.of();
+        return out;
+    }
+
+    @Override
     public void deliverInput(String line) {
+        deliverInput(line, List.of());
+    }
+
+    @Override
+    public void deliverInput(String line, List<String> images) {
         this.linesDelivered.add(line);
+        this.linesDeliveredImages.add(images == null ? List.of() : List.copyOf(images));
         this.pendingPrompt = null;
     }
 
@@ -787,6 +808,8 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         inputBuffer = "";
         pendingPrompt = null;
         linesDelivered.clear();
+        linesDeliveredImages.clear();
+        lastConsumedInputImages = List.of();
         killRequested = false;
         interruptRequested = false;
         cancelReason = null;
@@ -1170,6 +1193,18 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         NArrayElementBuilder _deliveredLines = NArrayElementBuilder.of();
         for (String line : linesDelivered) _deliveredLines.add(line);
         o.set("deliveredLines", _deliveredLines.build());
+        if (linesDeliveredImages.stream().anyMatch(x -> x != null && !x.isEmpty())) {
+            NArrayElementBuilder _deliveredImages = NArrayElementBuilder.of();
+            for (int i = 0; i < linesDelivered.size(); i++) {
+                NArrayElementBuilder imgs = NArrayElementBuilder.of();
+                List<String> list = i < linesDeliveredImages.size() ? linesDeliveredImages.get(i) : List.of();
+                if (list != null) {
+                    for (String image : list) imgs.add(image);
+                }
+                _deliveredImages.add(imgs.build());
+            }
+            o.set("deliveredInputImages", _deliveredImages.build());
+        }
         NArrayElementBuilder _inputKeys = NArrayElementBuilder.of();
         for (String key : deliveredInputKeys) _inputKeys.add(key);
         o.set("deliveredInputKeys", _inputKeys.build());
@@ -1255,10 +1290,28 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
         String savedPrompt = o.getStringValue("pendingPrompt").orElse(null);
         this.pendingPrompt = savedPrompt == null ? null : NMsg.ofC("%s", savedPrompt);
         this.linesDelivered.clear();
+        this.linesDeliveredImages.clear();
         NArrayElement deliveredLines = o.get("deliveredLines").flatMap(x -> x.isNull() ? null : x.asArray()).orNull();
         if (deliveredLines != null) for (NElement line : deliveredLines) {
             this.linesDelivered.add(line.asStringValue().orElse(""));
         }
+        NArrayElement deliveredImages = o.get("deliveredInputImages").flatMap(x -> x.isNull() ? null : x.asArray()).orNull();
+        if (deliveredImages != null) {
+            for (int i = 0; i < deliveredImages.size(); i++) {
+                List<String> imgs = new ArrayList<>();
+                NElement item = deliveredImages.get(i).orNull();
+                if (item != null && item.isAnyArray()) {
+                    for (NElement img : item.asArray().get()) {
+                        img.asStringValue().ifPresent(imgs::add);
+                    }
+                }
+                this.linesDeliveredImages.add(imgs);
+            }
+        }
+        while (this.linesDeliveredImages.size() < this.linesDelivered.size()) {
+            this.linesDeliveredImages.add(List.of());
+        }
+        this.lastConsumedInputImages = List.of();
         this.deliveredInputKeys.clear();
         NArrayElement inputKeys = o.get("deliveredInputKeys").flatMap(x -> x.isNull() ? null : x.asArray()).orNull();
         if (inputKeys != null)
@@ -1961,6 +2014,50 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
                         }
                     }
                 }
+            }
+        }
+
+        // OpenCode-compatible AGENTS.md discovery (with CLAUDE.md fallback per directory).
+        // This is additive to NARU's .naru/agent files above and honours the same source gates.
+        String xdgConfigHome = System.getenv("XDG_CONFIG_HOME");
+        NPath configHome = NBlankable.isBlank(xdgConfigHome) ? null : NPath.of(xdgConfigHome);
+        for (AgentsInstructions.Instruction instruction : AgentsInstructions.discover(
+                NPath.ofUserHome(), configHome, sessionDir, workingDir)) {
+            if (instruction.scope() == AgentsInstructions.Scope.GLOBAL) {
+                if (!sourcesOk.contains(NaruSource.USER_HOME)) {
+                    continue;
+                }
+            } else if (!sourcesOk.contains(NaruSource.PROJECT)
+                    && !sourcesOk.contains(NaruSource.FOLDER)) {
+                continue;
+            }
+            try {
+                NPath file = instruction.file();
+                ((NaruSessionImpl) session)._reportUsing(file);
+                String body = file.readString();
+                if (NBlankable.isBlank(body)) {
+                    continue;
+                }
+                String label = switch (instruction.scope()) {
+                    case GLOBAL -> "GLOBAL";
+                    case PROJECT -> "PROJECT";
+                    case FOLDER -> "FOLDER";
+                };
+                String heading = "### " + label + " INSTRUCTIONS (" + file.name()
+                        + "): " + file;
+                all.add(NaruMessage.system(heading + "\n" + body.trim())
+                        .setSource(instruction.source())
+                        .setSourceName(file.toString()));
+            } catch (RuntimeException ignored) {
+                // an unreadable instruction file must not break request construction
+            }
+        }
+
+        if (sourcesOk.contains(NaruSource.PROJECT) || sourcesOk.contains(NaruSource.FOLDER)
+                || sourcesOk.contains(NaruSource.SYSTEM)) {
+            String refs = ExternalReferences.render(ExternalReferences.discover(this));
+            if (!NBlankable.isBlank(refs)) {
+                all.add(NaruMessage.system(refs).setSource(NaruSource.PROJECT).setSourceName("references"));
             }
         }
 

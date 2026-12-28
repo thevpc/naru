@@ -236,7 +236,7 @@ public class NaruOllamaNativeRequestSerializer implements NaruModelRequestSerial
             NArrayElementBuilder imagesArr = NElement.ofArrayBuilder();
             for (String img : m.getImages()) {
                 // Native Ollama expects raw base64 data strings without data-URI schema prefixes
-                imagesArr.add(NElement.ofString(img));
+                imagesArr.add(NElement.ofString(NaruImageSupport.rawBase64(img)));
             }
             // Images sit as a flat array on the message root level, alongside plain text "content"
             msgObj.set("images", imagesArr.build());

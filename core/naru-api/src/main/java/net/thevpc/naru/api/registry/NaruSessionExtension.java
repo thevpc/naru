@@ -5,6 +5,7 @@ import net.thevpc.naru.api.agent.NaruSource;
 import net.thevpc.naru.api.model.NaruMessage;
 import net.thevpc.naru.api.mode.NaruPromptMode;
 import net.thevpc.naru.api.spawn.NaruSpawnContext;
+import net.thevpc.naru.api.store.NaruVersionRef;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.io.NPath;
@@ -184,6 +185,26 @@ public interface NaruSessionExtension extends NComponent {
      */
     default String refuseModelRequest(NaruTask task) {
         return null;
+    }
+
+    // ── version history ────────────────────────────────────────────────────
+
+    /**
+     * Called after a session version was committed. Extensions that snapshot external state
+     * (the project worktree, for instance) capture it here keyed by {@code version}.
+     * Must not throw; the version commit is already durable when this runs.
+     */
+    default void onVersionCommitted(NaruSession session, NaruVersionRef version,
+                                    String reason, String label) {
+    }
+
+    /**
+     * Called while a version restore is in progress, after the stored state was loaded and
+     * before it is applied to the live session. An extension restoring external state should
+     * bring it back to the snapshot keyed by {@code version}; a missing snapshot is skipped.
+     * Must not throw.
+     */
+    default void onVersionRestore(NaruSession session, NaruVersionRef version) {
     }
 
     // ── durable state ────────────────────────────────────────────────────────

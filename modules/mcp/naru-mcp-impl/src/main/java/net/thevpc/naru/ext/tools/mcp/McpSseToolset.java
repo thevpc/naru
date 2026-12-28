@@ -10,6 +10,7 @@ import net.thevpc.naru.api.registry.NaruHibernationPolicy;
 import net.thevpc.nuts.elem.NObjectElement;
 
 import java.net.http.HttpClient;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -36,32 +37,29 @@ public class McpSseToolset implements NaruToolset {
     @Override
     public void open(NaruSession session) {
         String url = config.getStringValue("url").get();
-        Map<String, String> headers = config.getObject("headers")
-                .map(o -> o.namedPairs().stream()
-                        .collect(Collectors.toMap(
-                                x->x.key().asStringValue().orNull(),
-                                e -> e.value().asStringValue().orElse(""))))
-                .orElse(Collections.emptyMap());
-
-
-
+        Map<String, String> headers = McpTransportSupport.headers(config);
 
         HttpClientSseClientTransport transport =
                 HttpClientSseClientTransport.builder(url)
                         .customizeClient(builder -> {
-                            // inject auth headers if present
-                            if (!headers.isEmpty()) {
-                                builder.version(HttpClient.Version.HTTP_1_1);
-                                // headers injected per-request via custom interceptor
+                            // keep HTTP/1.1 compatibility for servers behind older proxies
+                            builder.version(HttpClient.Version.HTTP_1_1);
+                        })
+                        .customizeRequest(builder -> {
+                            for (Map.Entry<String, String> e : headers.entrySet()) {
+                                builder.header(e.getKey(), e.getValue());
                             }
                         })
                         .build();
 
         client = McpClient.sync(transport).build();
-        client.initialize();
-        tools = client.listTools().tools().stream()
-                .map(t -> new McpBackedTool(t, client))
-                .collect(Collectors.toList());
+        io.modelcontextprotocol.spec.McpSchema.InitializeResult initialized = client.initialize();
+        List<NaruTool> all = new ArrayList<>(client.listTools().tools().stream()
+                .map(t -> (NaruTool) new McpBackedTool(t, client))
+                .collect(Collectors.toList()));
+        all.addAll(McpResourcesAndPrompts.tools(client,
+                initialized == null ? null : initialized.instructions()));
+        tools = all;
     }
 
     @Override

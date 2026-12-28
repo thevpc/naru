@@ -14,7 +14,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Every drawn icon is a square, stays inside its box and takes the control's own ink. */
 class IconFactoryTest {
 
+    /**
+     * A single-line glyph such as MINIMIZE covers fewer pixels than a multi-stroke icon at a
+     * 14-pixel edge; the floor only has to separate a painted glyph from a blank box.
+     */
     private static final int INK = 40;
+    private static final int MIN_PAINTED_PIXELS = 12;
 
     @Test
     void everyIconIsSquareAndPaintsInsideItsBoxWithTheControlForeground() {
@@ -48,7 +53,7 @@ class IconFactoryTest {
                     }
                 }
             }
-            assertTrue(ink > 20, kind + " painted almost nothing: " + ink);
+            assertTrue(ink >= MIN_PAINTED_PIXELS, kind + " painted almost nothing: " + ink);
             assertTrue(wornPixels > 10, kind + " did not take the control foreground: " + wornPixels);
         }
     }

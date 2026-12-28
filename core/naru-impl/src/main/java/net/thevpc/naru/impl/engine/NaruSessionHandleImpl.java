@@ -235,7 +235,7 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                         live.interaction.useFor(pending.interaction, live.session);
                         live.interaction.events = pending.events;
                         boolean delivered = live.session.deliverPendingInput(
-                                target.requestId(), input.text(), input.idempotencyKey());
+                                target.requestId(), input.text(), input.images(), input.idempotencyKey());
                         if (!delivered) {
                             live.current = null;
                             pending.targetTaskId = -1;
@@ -390,7 +390,8 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                 if (next.events != null) next.events.close();
                 return true;
             }
-            delivered = live.session.deliverPendingInput(target.requestId(), next.input.text(), next.input.idempotencyKey());
+            delivered = live.session.deliverPendingInput(target.requestId(), next.input.text(),
+                    next.input.images(), next.input.idempotencyKey());
             if (delivered) {
                 next.delivered = true;
             }

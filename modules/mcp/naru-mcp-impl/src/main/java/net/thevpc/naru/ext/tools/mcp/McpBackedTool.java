@@ -205,8 +205,13 @@ public class McpBackedTool extends DefaultNaruTool {
      * <p>Package-private so it can be exercised without a live MCP client.
      */
     static String denied(NaruTask task, String toolName) {
-        NaruResource resource = NaruResource.of(NaruResourceType.MCP_TOOL, toolName);
-        NaruAccessDecision decision = NaruAccessGuard.check(task, resource, NaruAction.CALL);
-        return decision.allowed() ? null : NaruAccessGuard.denyMessage(task, resource, NaruAction.CALL, decision);
+        return denied(task, NaruResourceType.MCP_TOOL, toolName, NaruAction.CALL);
+    }
+
+    /** Access check for one MCP domain resource (tool, resource, prompt). */
+    static String denied(NaruTask task, NaruResourceType type, String name, NaruAction action) {
+        NaruResource resource = NaruResource.of(type, name);
+        NaruAccessDecision decision = NaruAccessGuard.check(task, resource, action);
+        return decision.allowed() ? null : NaruAccessGuard.denyMessage(task, resource, action, decision);
     }
 }

@@ -38,7 +38,20 @@ public class NaruFsConfigKeysProvider implements NaruConfigKeyProvider {
                 NaruConfigKey.of("naru.fs.grep.maxTotalMatches",
                         "maximum total matches grep reports"),
                 NaruConfigKey.of("naru.fs.grep.maxOutputChars",
-                        "characters of grep output kept before truncating")
+                        "characters of grep output kept before truncating"),
+                NaruConfigKey.of("naru.fs.format.enabled",
+                        "run the configured formatter after file writes and edits").withValues("true", "false"),
+                NaruConfigKey.of("naru.fs.format.commands",
+                        "formatter command or map of extension/glob to command; {file} is replaced with the file path"),
+                NaruConfigKey.of("naru.fs.format.timeoutSeconds",
+                        "seconds a formatter command may run after a file edit"),
+                NaruConfigKey.of("naru.fs.diagnostics.enabled",
+                        "run the configured diagnostics command after a file edit and append its output")
+                        .withValues("true", "false"),
+                NaruConfigKey.of("naru.fs.diagnostics.commands",
+                        "diagnostics command or map of extension/glob to command; output is fed back to the model"),
+                NaruConfigKey.of("naru.fs.diagnostics.timeoutSeconds",
+                        "seconds a diagnostics command may run after a file edit")
         );
     }
 }

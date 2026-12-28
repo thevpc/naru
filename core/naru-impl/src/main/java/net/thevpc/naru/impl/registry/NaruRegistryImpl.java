@@ -299,7 +299,8 @@ public class NaruRegistryImpl implements NaruRegistry {
     }
 
 
-    private NaruRegistry registerDirective(NaruDirective directive) {
+    @Override
+    public NaruRegistry registerDirective(NaruDirective directive) {
         if (directive == null) {
             return this;
         }

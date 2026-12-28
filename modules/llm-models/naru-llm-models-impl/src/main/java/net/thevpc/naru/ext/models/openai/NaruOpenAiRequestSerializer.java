@@ -184,8 +184,8 @@ public class NaruOpenAiRequestSerializer implements NaruModelRequestSerializer {
                 imgPart.set("type", "image_url");
 
                 NObjectElementBuilder imgUrl = NElement.ofObjectBuilder();
-                imgUrl.set("url", "data:image/jpeg;base64," + img);
-
+                imgUrl.set("url", "data:" + NaruImageSupport.mimeType(img) + ";base64,"
+                        + NaruImageSupport.rawBase64(img));
                 imgPart.set("image_url", imgUrl.build());
                 contentParts.add(imgPart.build());
             }

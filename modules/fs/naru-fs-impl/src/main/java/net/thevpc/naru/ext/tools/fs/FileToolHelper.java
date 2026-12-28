@@ -197,7 +197,7 @@ public class FileToolHelper {
             }
 
             p.mkParentDirs().writeString(content, NPathOption.APPEND);
-            return "content appended successfully.";
+            return "content appended successfully." + FilePostEditTasks.afterWrite(task, p);
         } catch (Exception e) {
             return "ERROR reading file: " + e.getMessage();
         }
@@ -273,7 +273,8 @@ public class FileToolHelper {
                 region.append(i + 1).append(": ").append(result.get(i)).append('\n');
             }
             return String.format("SUCCESS: Applied %s %s in %s. The file now has %d lines; around the edit:\n%s",
-                    action, where, p.name(), result.size(), region);
+                    action, where, p.name(), result.size(), region)
+                    + FilePostEditTasks.afterWrite(task, p);
 
         } catch (Exception e) {
             return "ERROR editing file: " + e.getMessage();
@@ -318,7 +319,7 @@ public class FileToolHelper {
                             matchIndices.size(), p.name(), preview);
                 }
                 p.writeString(newText, StandardCharsets.UTF_8);
-                return "Edit applied successfully.";
+                return "Edit applied successfully." + FilePostEditTasks.afterWrite(task, p);
             }
 
             if (occurrence == null) {
@@ -336,7 +337,7 @@ public class FileToolHelper {
                             p.name(), preview);
                 }
                 p.writeString(newText, StandardCharsets.UTF_8);
-                return "Edit applied successfully.";
+                return "Edit applied successfully." + FilePostEditTasks.afterWrite(task, p);
             }
 
             int targetOcc = occurrence.intValue();
@@ -356,7 +357,7 @@ public class FileToolHelper {
             }
 
             p.writeString(newText, StandardCharsets.UTF_8);
-            return "Edit applied successfully.";
+            return "Edit applied successfully." + FilePostEditTasks.afterWrite(task, p);
 
         } catch (Exception e) {
             return "ERROR search-replace in file: " + e.getMessage();
@@ -380,7 +381,8 @@ public class FileToolHelper {
 
         try {
             p.mkParentDirs().writeString(content, StandardCharsets.UTF_8);
-            return "SUCCESS: Created file at " + p + " (" + content.length() + " bytes).";
+            return "SUCCESS: Created file at " + p + " (" + content.length() + " bytes)."
+                    + FilePostEditTasks.afterWrite(task, p);
         } catch (Exception e) {
             return "ERROR creating file: " + e.getMessage();
         }
@@ -623,7 +625,7 @@ public class FileToolHelper {
                         "replace all", preview, p.name(), preview);
             }
             p.mkParentDirs().writeString(content);
-            return "Wrote file successfully.";
+            return "Wrote file successfully." + FilePostEditTasks.afterWrite(task, p);
         } catch (Exception e) {
             return "ERROR writing file: " + e.getMessage();
         }

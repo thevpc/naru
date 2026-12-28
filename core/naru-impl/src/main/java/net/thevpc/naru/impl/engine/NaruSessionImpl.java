@@ -728,6 +728,13 @@ public class NaruSessionImpl implements NaruSession, NToElement {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
     private String buildSystemPrompt(NaruTask task) {
+        if (task != null) {
+            String agentSystem = net.thevpc.naru.api.agent.NaruTaskConfig.toText(
+                    task.getTaskEnv("naru.agent.system", true).orNull());
+            if (!NBlankable.isBlank(agentSystem)) {
+                return agentSystem.trim();
+            }
+        }
         String s = systemPrompt();
         if (NBlankable.isBlank(s)) {
             StringBuilder sb = new StringBuilder();
@@ -1825,6 +1832,11 @@ public class NaruSessionImpl implements NaruSession, NToElement {
      */
     @Override
     public void deliverInput(String line) {
+        deliverInput(line, List.of());
+    }
+
+    @Override
+    public void deliverInput(String line, List<String> images) {
         ensureNotStopped();
         NaruTask fg = findTask(foregroundTaskId).orNull();
         if (fg == null) {
@@ -1832,7 +1844,7 @@ public class NaruSessionImpl implements NaruSession, NToElement {
             return;
         }
         if (fg.status() == NaruTaskStatus.BLOCKED_ON_INPUT) {
-            ((NaruTaskSchedulerView) fg).deliverInput(line);// store in task
+            ((NaruTaskSchedulerView) fg).deliverInput(line, images);// store in task
             ((NaruSchedulerImpl) scheduler).ready(fg.id());
         }
     }
@@ -1881,11 +1893,16 @@ public class NaruSessionImpl implements NaruSession, NToElement {
 
         @Override
         public void deliver(String line) {
-            deliver(line, null);
+            deliver(line, (String) null);
         }
 
         @Override
         public void deliver(String line, String idempotencyKey) {
+            deliver(line, List.of(), idempotencyKey);
+        }
+
+        @Override
+        public void deliver(String line, List<String> images, String idempotencyKey) {
             if (!answered.compareAndSet(false, true)) {
                 return;
             }
@@ -1895,7 +1912,7 @@ public class NaruSessionImpl implements NaruSession, NToElement {
             if (idempotencyKey != null && task instanceof NaruTaskImpl impl && !impl.claimInputKey(idempotencyKey))
                 return;
             pendingInputRequests.remove(requestId(), this);
-            ((NaruTaskSchedulerView) task).deliverInput(line);
+            ((NaruTaskSchedulerView) task).deliverInput(line, images);
             ((NaruTaskSchedulerView) task).status(NaruTaskStatus.READY);
             ((NaruSchedulerImpl) scheduler).enqueue(task);
         }
@@ -1961,9 +1978,15 @@ public class NaruSessionImpl implements NaruSession, NToElement {
 
     @Override
     public boolean deliverPendingInput(String requestId, String text, String idempotencyKey) {
+        return deliverPendingInput(requestId, text, List.of(), idempotencyKey);
+    }
+
+    @Override
+    public boolean deliverPendingInput(String requestId, String text,
+                                       List<String> images, String idempotencyKey) {
         NaruInputRequest request = pendingInputRequests.get(requestId);
         if (request == null) return false;
-        request.deliver(text, idempotencyKey);
+        request.deliver(text, images, idempotencyKey);
         return true;
     }
 
@@ -2647,19 +2670,25 @@ public class NaruSessionImpl implements NaruSession, NToElement {
 
             @Override
             public NaruVersionRef commit(String reason, String label, NaruRestoreResult.Snapshot snapshot) {
-                return bound().commit(reason, label, snapshot);
+                NaruVersionRef committed = bound().commit(reason, label, snapshot);
+                fireVersionCommitted(committed, reason, label);
+                return committed;
             }
 
             @Override
             public NaruVersionRef commit(String reason, String label) {
                 return versionAction(() -> {
                     NaruSessionVersionStore target = bound();
+                    NaruVersionRef committed;
                     if (target == UNSAVED_VERSIONS) {
                         // let the unsaved handle say why, including the save() instruction
-                        return target.commit(reason, label, null);
+                        committed = target.commit(reason, label, null);
+                    } else {
+                        NaruSessionState snapshot = captureVersionState();
+                        committed = target.commit(reason, label, () -> snapshot);
                     }
-                    NaruSessionState snapshot = captureVersionState();
-                    return target.commit(reason, label, () -> snapshot);
+                    fireVersionCommitted(committed, reason, label);
+                    return committed;
                 });
             }
 
@@ -2685,6 +2714,10 @@ public class NaruSessionImpl implements NaruSession, NToElement {
                     if (loaded[0] == null) {
                         throw new IllegalStateException("version produced no state: " + seqOrLabel);
                     }
+                    NaruVersionRef restoredVersion = target.find(seqOrLabel).orNull();
+                    if (restoredVersion != null) {
+                        fireVersionRestore(restoredVersion);
+                    }
                     NaruSessionScope scope = store.scopeOf(uuid()).orElseGet(NaruSessionImpl.this::scopeForNewState);
                     return applyVersionState(seqOrLabel, loaded[0], scope);
                 });
@@ -2705,6 +2738,36 @@ public class NaruSessionImpl implements NaruSession, NToElement {
                 return bound().gc(policy);
             }
         };
+    }
+
+    private void fireVersionCommitted(NaruVersionRef version, String reason, String label) {
+        if (version == null) {
+            return;
+        }
+        for (NaruSessionExtension extension : registry.sessionExtensions()) {
+            try {
+                extension.onVersionCommitted(this, version, reason, label);
+            } catch (Exception e) {
+                log(NaruLogMode.SCRIPT, NMsg.ofC(
+                        "session extension '%s' failed after version %s commit: %s",
+                        extension.name(), version.seq(), e.getMessage()).asWarning());
+            }
+        }
+    }
+
+    private void fireVersionRestore(NaruVersionRef version) {
+        if (version == null) {
+            return;
+        }
+        for (NaruSessionExtension extension : registry.sessionExtensions()) {
+            try {
+                extension.onVersionRestore(this, version);
+            } catch (Exception e) {
+                log(NaruLogMode.SCRIPT, NMsg.ofC(
+                        "session extension '%s' failed before version %s restore: %s",
+                        extension.name(), version.seq(), e.getMessage()).asWarning());
+            }
+        }
     }
 
     /**

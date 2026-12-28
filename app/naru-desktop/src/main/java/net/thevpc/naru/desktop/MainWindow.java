@@ -304,6 +304,7 @@ public final class MainWindow extends JFrame {
         add(topBar(), BorderLayout.NORTH);
         add(center, BorderLayout.CENTER);
         installLoadingOverlay();
+        bindSessionListRenameKey();
         installNavigationKeys();
         installResizeSupport();
         UiTheme.addListener(themeListener);
@@ -372,15 +373,6 @@ public final class MainWindow extends JFrame {
                     ++sessionSwitchGeneration;
                     showHibernatedSession(item);
                 }
-            }
-        });
-        sessionList.getInputMap().put(javax.swing.KeyStroke.getKeyStroke("F2"), "rename-row");
-        sessionList.getActionMap().put("rename-row", new javax.swing.AbstractAction() {
-            public void actionPerformed(java.awt.event.ActionEvent e) {
-                // F2 follows the row: a group header renames its project, a session row its name.
-                SessionEntry entry = sessionList.getSelectedValue();
-                if (entry != null && entry.isGroup()) renameProjectUI(entry);
-                else renameSelectedSession();
             }
         });
         sessionList.addMouseListener(new MouseAdapter() {
@@ -620,6 +612,7 @@ public final class MainWindow extends JFrame {
         JMenu file = new JMenu("File");
         JMenuItem newSession = new JMenuItem("New session…");
         newSession.addActionListener(e -> createSession());
+        menuNewSession = newSession;
         JMenuItem close = new JMenuItem("Close session");
         close.addActionListener(e -> closeSession());
         JMenuItem exit = new JMenuItem("Exit");
@@ -628,8 +621,11 @@ public final class MainWindow extends JFrame {
         JMenu view = new JMenu("View");
         JMenuItem conversation = new JMenuItem("Conversation"); conversation.addActionListener(e -> selectSideTab("Conversation"));
         JMenuItem log = new JMenuItem("Logs & trace"); log.addActionListener(e -> selectSideTab("Logs"));
-        JMenuItem focusComposer = new JMenuItem("Focus composer"); focusComposer.setAccelerator(javax.swing.KeyStroke.getKeyStroke("control L")); focusComposer.addActionListener(e -> { if (input != null) input.focusInput(); });
-        JMenuItem settingsPage = new JMenuItem("Settings…"); settingsPage.setAccelerator(javax.swing.KeyStroke.getKeyStroke("control COMMA")); settingsPage.addActionListener(e -> showSettings());
+        JMenuItem focusComposer = new JMenuItem("Focus composer"); focusComposer.addActionListener(e -> { if (input != null) input.focusInput(); });
+        menuFocusComposer = focusComposer;
+        JMenuItem settingsPage = new JMenuItem("Settings…"); settingsPage.addActionListener(e -> showSettings());
+        menuSettings = settingsPage;
+        applyMenuAccelerators();
         view.add(conversation); view.add(log); view.addSeparator(); view.add(focusComposer); view.add(settingsPage);
         JMenu sessionMenu = new JMenu("Session");
         JMenuItem openSelected = new JMenuItem("Open selected session"); openSelected.addActionListener(e -> {
@@ -841,23 +837,66 @@ public final class MainWindow extends JFrame {
         javax.swing.UIManager.put("ProgressBar.background", UiTheme.surfaceSunken());
     }
 
+    private JMenuItem menuNewSession;
+    private JMenuItem menuFocusComposer;
+    private JMenuItem menuSettings;
+    private final java.util.Map<String, javax.swing.KeyStroke> installedRootStrokes = new java.util.HashMap<>();
+
+    private void applyMenuAccelerators() {
+        if (menuNewSession != null) menuNewSession.setAccelerator(DesktopKeybinds.stroke(DesktopKeybinds.NEW_SESSION));
+        if (menuFocusComposer != null) menuFocusComposer.setAccelerator(DesktopKeybinds.stroke(DesktopKeybinds.FOCUS_COMPOSER));
+        if (menuSettings != null) menuSettings.setAccelerator(DesktopKeybinds.stroke(DesktopKeybinds.SETTINGS));
+    }
+
+    private void bindSessionListRenameKey() {
+        javax.swing.InputMap im = sessionList.getInputMap();
+        Object old = sessionList.getClientProperty("naru.rename.stroke");
+        if (old instanceof javax.swing.KeyStroke ks) im.remove(ks);
+        javax.swing.KeyStroke stroke = DesktopKeybinds.stroke(DesktopKeybinds.RENAME_SESSION);
+        if (stroke != null) {
+            im.put(stroke, "rename-row");
+            sessionList.putClientProperty("naru.rename.stroke", stroke);
+        }
+        sessionList.getActionMap().put("rename-row", new javax.swing.AbstractAction() {
+            public void actionPerformed(java.awt.event.ActionEvent e) {
+                // the rename key follows the row: a group header renames its project, a session row its name.
+                SessionEntry entry = sessionList.getSelectedValue();
+                if (entry != null && entry.isGroup()) renameProjectUI(entry);
+                else renameSelectedSession();
+            }
+        });
+    }
+
+    /** Re-read configurable shortcuts after Settings changes them. */
+    public void refreshKeybinds() {
+        bindSessionListRenameKey();
+        installNavigationKeys();
+        applyMenuAccelerators();
+    }
+
     private void installNavigationKeys() {
         javax.swing.InputMap inputMap = getRootPane().getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
         javax.swing.ActionMap actions = getRootPane().getActionMap();
-        inputMap.put(javax.swing.KeyStroke.getKeyStroke("control L"), "focus-composer");
-        actions.put("focus-composer", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { if (input != null) input.focusInput(); } });
-        inputMap.put(javax.swing.KeyStroke.getKeyStroke("control N"), "new-session");
-        actions.put("new-session", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { createSession(); } });
-        inputMap.put(javax.swing.KeyStroke.getKeyStroke("control shift F"), "focus-session-filter");
-        actions.put("focus-session-filter", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { sessionFilter.requestFocusInWindow(); sessionFilter.selectAll(); } });
-        inputMap.put(javax.swing.KeyStroke.getKeyStroke("F6"), "cycle-workspace-focus");
-        actions.put("cycle-workspace-focus", new javax.swing.AbstractAction() {
-            private int index;
-            public void actionPerformed(java.awt.event.ActionEvent e) {
-                java.awt.Component[] targets = {sessionFilter, sessionList, taskPane, transcript, input == null ? null : input.composer()};
-                for (int n=0;n<targets.length;n++) { index=(index+1)%targets.length; if(targets[index]!=null && targets[index].isShowing() && targets[index].isEnabled()){ targets[index].requestFocusInWindow(); return; } }
-            }
-        });
+        for (javax.swing.KeyStroke old : installedRootStrokes.values()) {
+            inputMap.remove(old);
+        }
+        installedRootStrokes.clear();
+        installRootKey(inputMap, actions, DesktopKeybinds.FOCUS_COMPOSER, "focus-composer",
+                new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { if (input != null) input.focusInput(); } });
+        installRootKey(inputMap, actions, DesktopKeybinds.NEW_SESSION, "new-session",
+                new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { createSession(); } });
+        installRootKey(inputMap, actions, DesktopKeybinds.FOCUS_SESSION_FILTER, "focus-session-filter",
+                new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { sessionFilter.requestFocusInWindow(); sessionFilter.selectAll(); } });
+        installRootKey(inputMap, actions, DesktopKeybinds.CYCLE_WORKSPACE_FOCUS, "cycle-workspace-focus",
+                new javax.swing.AbstractAction() {
+                    private int index;
+                    public void actionPerformed(java.awt.event.ActionEvent e) {
+                        java.awt.Component[] targets = {sessionFilter, sessionList, taskPane, transcript, input == null ? null : input.composer()};
+                        for (int n=0;n<targets.length;n++) { index=(index+1)%targets.length; if(targets[index]!=null && targets[index].isShowing() && targets[index].isEnabled()){ targets[index].requestFocusInWindow(); return; } }
+                    }
+                });
+        installRootKey(inputMap, actions, DesktopKeybinds.SETTINGS, "open-settings",
+                new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { showSettings(); } });
         inputMap.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_PLUS,java.awt.event.InputEvent.CTRL_DOWN_MASK),"font-increase");
         inputMap.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_EQUALS,java.awt.event.InputEvent.CTRL_DOWN_MASK|java.awt.event.InputEvent.SHIFT_DOWN_MASK),"font-increase");
         inputMap.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ADD,java.awt.event.InputEvent.CTRL_DOWN_MASK),"font-increase");
@@ -867,6 +906,15 @@ public final class MainWindow extends JFrame {
         actions.put("font-decrease",new javax.swing.AbstractAction(){public void actionPerformed(java.awt.event.ActionEvent e){NaruDesktop.setFontScale(NaruDesktop.fontScale()-10);}});
         inputMap.put(javax.swing.KeyStroke.getKeyStroke("control 0"),"font-reset");
         actions.put("font-reset",new javax.swing.AbstractAction(){public void actionPerformed(java.awt.event.ActionEvent e){NaruDesktop.setFontScale(100);}});
+    }
+
+    private void installRootKey(javax.swing.InputMap inputMap, javax.swing.ActionMap actions,
+                                String action, String command, javax.swing.Action handler) {
+        javax.swing.KeyStroke stroke = DesktopKeybinds.stroke(action);
+        if (stroke == null) return;
+        inputMap.put(stroke, command);
+        actions.put(command, handler);
+        installedRootStrokes.put(action, stroke);
     }
 
     private void renameSelectedSession() {
@@ -2308,7 +2356,7 @@ public final class MainWindow extends JFrame {
         view.versionsPane = versionsPane;
         // the inspector tables and the plan board need more room than a session row: without a
         // width of its own the column was squeezed until its placeholder text was cut off
-        taskTools.setPreferredSize(new java.awt.Dimension(railWidth() * 3 / 2, 100));
+        taskTools.setPreferredSize(new java.awt.Dimension(railWidth() * 2, 100));
         taskTools.setMinimumSize(new java.awt.Dimension(railWidth(), 0));
         tasks.setTaskSelectionListener(id -> {
             transcript.setTaskFilter(id);
@@ -2533,7 +2581,8 @@ public final class MainWindow extends JFrame {
             // for it here never bootstraps a second one. The live session adds its registry keys
             // to the completion catalog, and is null while no session is open.
             () -> NaruDesktop.workspace(projectDirectory),
-            () -> session == null ? null : session.session());
+            () -> session == null ? null : session.session(),
+            this::refreshKeybinds);
         center.removeAll(); center.setLayout(new BorderLayout()); center.add(pane, BorderLayout.CENTER);
         center.revalidate(); center.repaint();
     }

@@ -38,15 +38,24 @@ public final class ApprovalsModel {
             refresh();
             return;
         }
+        boolean wasAttached = this.broker != null;
         this.broker = broker;
-        refresh();
+        boolean ticketsChanged = refresh();
+        if (!ticketsChanged && wasAttached != (broker != null)) {
+            // A freshly attached broker with no tickets yet still changes "unavailable" into
+            // "no pending approvals". refresh() only fires on a ticket-list change, so the
+            // attach/detach edge has to notify the pane itself.
+            fire();
+        }
     }
 
     public void detach() {
         EDT.check("ApprovalsModel.detach");
+        boolean wasAttached = broker != null;
         broker = null;
-        if (!tickets.isEmpty()) {
-            tickets = List.of();
+        boolean hadTickets = !tickets.isEmpty();
+        tickets = List.of();
+        if (wasAttached || hadTickets) {
             fire();
         }
     }

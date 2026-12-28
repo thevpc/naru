@@ -2,6 +2,7 @@ package net.thevpc.naru.api.agent;
 
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.nuts.text.NMsg;
+import java.util.List;
 
 /**
  * A pending question the core needs answered before a task can continue.
@@ -36,6 +37,18 @@ public interface NaruInputRequest {
 
     /** Delivers an idempotent host submission when the implementation supports it. */
     default void deliver(String line, String idempotencyKey) { deliver(line); }
+
+    /**
+     * Delivers an answer that also carries base64 images for the next model request.
+     * Older interactions ignore the images and answer with the text alone.
+     */
+    default void deliver(String line, List<String> images, String idempotencyKey) {
+        deliver(line, idempotencyKey);
+    }
+
+    default void deliver(String line, List<String> images) {
+        deliver(line, images, null);
+    }
 
     /**
      * Abandons the question because no answer will come — the user closed the tab, the

@@ -2,6 +2,7 @@ package net.thevpc.naru.desktop.model;
 
 import net.thevpc.naru.api.access.NaruApprovalBroker;
 import net.thevpc.naru.api.access.NaruPermissionStore;
+import net.thevpc.naru.api.agent.NaruInput;
 import net.thevpc.naru.api.agent.NaruReplayItem;
 import net.thevpc.naru.api.agent.NaruTranscriptReplay;
 import net.thevpc.naru.api.agent.NaruInputMode;
@@ -1112,20 +1113,36 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      * started the task in the first place.
      */
     private NaruTask startConversation(String firstLine) {
+        return startConversation(firstLine, List.of());
+    }
+
+    private NaruTask startConversation(String firstLine, List<String> images) {
         NaruSession current = session;
         if (current == null || closed) {
             return null;
         }
-        if (firstLine != null && !firstLine.isBlank()) {
+        List<String> attachedImages = images == null ? List.of() : List.copyOf(images);
+        if ((firstLine != null && !firstLine.isBlank()) || !attachedImages.isEmpty()) {
             turnActivity.beginTurn();
         }
         NaruTask task = current.newTask(NaruTaskSpec.of().statements(new String[0]));
         task.taskMode(NaruTaskMode.INTERACTIVE);
         current.foregroundTaskId(task.id());
-        if (firstLine != null && !firstLine.isBlank()) {
-            task.queueMessage(firstLine);
-            // show it now, and remember it so the readline delivery does not draw a second copy
-            noteQueued(firstLine, task.id());
+        if ((firstLine != null && !firstLine.isBlank()) || !attachedImages.isEmpty()) {
+            if (attachedImages.isEmpty()) {
+                task.queueMessage(firstLine);
+                // show it now, and remember it so the readline delivery does not draw a second copy
+                noteQueued(firstLine, task.id());
+            } else if (task instanceof net.thevpc.naru.api.scheduler.NaruTaskSchedulerView view) {
+                // Image-bearing first turns go straight into the task's input buffer: the queue
+                // carries plain strings, and a checkpointed delivered input already persists
+                // its images with the line.
+                view.deliverInput(firstLine, attachedImages);
+                echoUser(firstLine, attachedImages, task.id());
+            } else {
+                task.queueMessage(firstLine);
+                noteQueued(firstLine, task.id());
+            }
         }
         task.unhold();
         return task;
@@ -1200,27 +1217,39 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      * has already moved on.
      */
     public void submit(String line) {
+        submit(line, List.of());
+    }
+
+    /** Submit a line plus base64 images through whichever host owns the session. */
+    public void submit(String line, List<String> images) {
         EDT.check("NaruSessionModel.submit");
+        List<String> attached = images == null ? List.of() : List.copyOf(images);
         if (line == null) {
+            line = "";
+        }
+        if (line.isBlank() && !attached.isEmpty()) {
+            line = "Please review the attached image(s).";
+        }
+        if (line.isEmpty() && attached.isEmpty()) {
             return;
         }
         NaruInputRequest r = pending;
         if (r != null) {
             pending = null;
-            echoAndDeliver(line, r);
+            echoAndDeliver(line, attached, r);
             return;
         }
         if (turnHost != null) {
-            submitTurnHost(line);
+            submitTurnHost(line, attached);
             return;
         }
         long parked = parkedOnInputId;
         if (parked >= 0) {
-            deliverToParkedTask(line, parked);
+            deliverToParkedTask(line, attached, parked);
             return;
         }
         if (canStartNewConversation()) {
-            startConversation(line);
+            startConversation(line, attached);
             statusText = "starting…";
             fireChanged();
         }
@@ -1228,6 +1257,10 @@ public final class NaruSessionModel implements InteractionHost.Listener {
 
     /** Submit a plain line through the turn handle when this session uses TurnApiHost. */
     private void submitTurnHost(String line) {
+        submitTurnHost(line, List.of());
+    }
+
+    private void submitTurnHost(String line, List<String> images) {
         long taskId = -1;
         if (session != null) {
             try {
@@ -1240,12 +1273,12 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         }
         turnActivity.beginTurn();
         if (taskId < 0 || !markEchoDelivered(taskId, line)) {
-            echoUser(line, taskId);
+            echoUser(line, images, taskId);
         }
         statusText = "running";
         fireChanged();
         try {
-            NaruTurn turn = turnHost.submit(line);
+            NaruTurn turn = turnHost.submit(NaruInput.of(line, images));
             if (turn != null && turn.result() != null) {
                 turn.result().whenComplete((result, failure) -> onEdt(() -> {
                     if (failure != null) {
@@ -1273,6 +1306,10 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      * letting the sentence vanish.
      */
     private void deliverToParkedTask(String line, long taskId) {
+        deliverToParkedTask(line, List.of(), taskId);
+    }
+
+    private void deliverToParkedTask(String line, List<String> images, long taskId) {
         NaruSession current = session;
         if (current == null || closed) {
             notifyUser("session is gone — the line was not sent");
@@ -1283,7 +1320,7 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         }
         turnActivity.beginTurn();
         if (!markEchoDelivered(taskId, line)) {
-            echoUser(line, taskId);
+            echoUser(line, images, taskId);
         }
         statusText = "running";
         fireChanged();
@@ -1292,7 +1329,7 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             if (current.foregroundTaskId() != taskId) {
                 current.foregroundTaskId(taskId);
             }
-            current.deliverInput(line);
+            current.deliverInput(line, images);
         } catch (RuntimeException ex) {
             failure = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
         }
@@ -1457,10 +1494,15 @@ public final class NaruSessionModel implements InteractionHost.Listener {
      * moved on by then.
      */
     public void echoAndDeliver(String line, NaruInputRequest request) {
+        echoAndDeliver(line, List.of(), request);
+    }
+
+    public void echoAndDeliver(String line, List<String> images, NaruInputRequest request) {
         EDT.check("NaruSessionModel.echoAndDeliver");
         if (line == null || request == null) {
             return;
         }
+        List<String> attached = images == null ? List.of() : List.copyOf(images);
         if (request == pending) {
             pending = null;
         }
@@ -1475,11 +1517,11 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         if (!markEchoDelivered(taskId, line)) {
             // the readline/ask_user path swallows the answer whole, so echoing it here is the only
             // way the user sees their own line in the transcript
-            echoUser(line, taskId);
+            echoUser(line, attached, taskId);
         }
         statusText = "running";
         fireChanged();
-        request.deliver(line);
+        request.deliver(line, attached, null);
     }
 
     /**
@@ -1504,14 +1546,25 @@ public final class NaruSessionModel implements InteractionHost.Listener {
 
     /** Show the user's submission in the transcript before it disappears into the engine. */
     private void echoUser(String line, long taskId) {
-        String blockId = addUserEchoBlock(line, taskId);
+        echoUser(line, List.of(), taskId);
+    }
+
+    private void echoUser(String line, List<String> images, long taskId) {
+        String blockId = addUserEchoBlock(line, taskId, images);
         rememberEcho(taskId, new UserEcho(line, blockId, false));
     }
 
     private String addUserEchoBlock(String line, long taskId) {
+        return addUserEchoBlock(line, taskId, List.of());
+    }
+
+    private String addUserEchoBlock(String line, long taskId, List<String> images) {
         String id = "u" + taskId + "-" + System.nanoTime();
         long seq = transcript.totalBlocks() + 1;
-        transcript.apply(List.of(new TranscriptEvent.Message(id, taskId, seq, NaruMessage.user(line))));
+        NaruMessage message = images != null && !images.isEmpty()
+                ? NaruMessage.userWithImages(net.thevpc.nuts.text.NMsg.ofP(line == null ? "" : line), images)
+                : NaruMessage.user(line);
+        transcript.apply(List.of(new TranscriptEvent.Message(id, taskId, seq, message)));
         return id;
     }
 
@@ -1698,6 +1751,11 @@ public final class NaruSessionModel implements InteractionHost.Listener {
         return MODEL_LABEL_PENDING.equals(taskModelLabels.get(id));
     }
 
+    /** True when a detail snapshot still carries the placeholder text for a pending model label. */
+    public static boolean isResolvingModelLabel(String label) {
+        return MODEL_LABEL_PENDING.equals(label);
+    }
+
     /**
      * Re-read the status bar's model label from the task the next turn will use. The engine has no
      * model-changed event — {@code NaruTask.model(NaruModelConfig)} only persists the change and logs it — so
@@ -1735,10 +1793,8 @@ public final class NaruSessionModel implements InteractionHost.Listener {
             onEdt(() -> {
                 // The detail pane's per-task cache answers from a first lookup that a later
                 // selection may have made stale, so a refresh drops the entry and it is read again.
-                if (targetId >= 0) {
-                    taskModelLabels.remove(targetId);
-                }
-                if (!found.equals(model)) {
+                boolean dropped = targetId >= 0 && taskModelLabels.remove(targetId) != null;
+                if (!found.equals(model) || dropped) {
                     model = found;
                     fireChanged();
                 }
@@ -1765,7 +1821,17 @@ public final class NaruSessionModel implements InteractionHost.Listener {
                 // label rather than a guess; the detail line then says none is selected
                 label = MODEL_LABEL_NONE;
             }
+            if (closed) {
+                return;
+            }
             taskModelLabels.put(id, label);
+            // The detail pane is waiting on MODEL_LABEL_PENDING; without a change notification
+            // it kept "Model: resolving…" until some unrelated task state changed.
+            onEdt(() -> {
+                if (!closed) {
+                    fireChanged();
+                }
+            });
         });
     }
 

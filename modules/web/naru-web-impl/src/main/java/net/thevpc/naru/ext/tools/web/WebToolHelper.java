@@ -33,34 +33,7 @@ public class WebToolHelper {
         if (NBlankable.isBlank(query)) {
             return "Error: query is required";
         }
-        // checked against the endpoint actually called: when the search moved to the API endpoint
-        // the check was left behind, and a policy denying the fetch no longer stopped a search
-        String denied = deny(task, SEARCH_URL);
-        if (denied != null) {
-            return denied;
-        }
-
-        // Still use the API endpoint to avoid CAPTCHA
-        NHttpClient http = NHttpClient.of()
-                .connectTimeout(NDuration.ofSeconds(30));
-
-        // an unreachable endpoint is an answer the model can act on, as for a fetch: thrown, it
-        // aborted the whole tool call
-        String jsonContent;
-        try {
-            NHttpResponse response = http.GET(SEARCH_URL)
-                    .parameter("q", query)
-                    .parameter("format", "json")
-                    .parameter("no_html", "1")
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-                    .run();
-            jsonContent = response.contentAsString();
-        } catch (Exception e) {
-            return "Error searching the web: " + e.getMessage();
-        }
-
-        // Parse and extract meaningful text from JSON
-        return extractTextFromDDGResponse(jsonContent);
+        return WebSearchProviders.search(task, query);
     }
 
     /**
@@ -236,7 +209,7 @@ public class WebToolHelper {
      * #7/#8). Both the fetch and the search back end ask before any socket is
      * opened, so a denied URL never leaves the process.
      */
-    private static String deny(NaruTask task, String url) {
+    static String deny(NaruTask task, String url) {
         NaruResource resource = NaruResource.url(url);
         NaruAccessDecision decision = NaruAccessGuard.check(task, resource, NaruAction.FETCH);
         return decision.allowed() ? null : NaruAccessGuard.denyMessage(task, resource, NaruAction.FETCH, decision);

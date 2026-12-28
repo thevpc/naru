@@ -749,6 +749,11 @@ public interface NaruSession {
      */
     void deliverInput(String line);
 
+    /** Delivers a line plus optional base64 images to the foreground task. */
+    default void deliverInput(String line, java.util.List<String> images) {
+        deliverInput(line);
+    }
+
     /**
      * Complete {@code rawLine} with the caret at {@code caret}, from plain text, with no terminal
      * and no parsed command line.
@@ -792,6 +797,12 @@ public interface NaruSession {
      * response has no way to tell a failed request from a slow one; this is it.
      */
     boolean deliverPendingInput(String requestId, String text, String idempotencyKey);
+
+    /** Answers a parked request with text and optional base64 images. */
+    default boolean deliverPendingInput(String requestId, String text,
+                                        java.util.List<String> images, String idempotencyKey) {
+        return deliverPendingInput(requestId, text, idempotencyKey);
+    }
 
     /**
      * True when the session can be hibernated: it has tasks, every one of them is parked on input,

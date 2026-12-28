@@ -114,6 +114,21 @@ class ApprovalsModelTest {
     }
 
     @Test
+    void attachingAnEmptyBrokerStillNotifiesTheAttachmentEdge() throws Exception {
+        List<String> changes = new ArrayList<>();
+        onEdt(() -> {
+            model.addListener(() -> changes.add("changed"));
+            model.attach(broker);
+            assertTrue(model.isAttached());
+            assertEquals(1, changes.size(),
+                    "an empty queue still moves the pane from unavailable to no pending approvals");
+            model.detach();
+            assertFalse(model.isAttached());
+            assertEquals(2, changes.size(), "detach also leaves no stale attached state on screen");
+        });
+    }
+
+    @Test
     void unattachedModelSaysTheExtensionIsMissingAndRefusesDecisions() throws Exception {
         onEdt(() -> {
             model.attach(null);

@@ -7,6 +7,8 @@ import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NObjectElementBuilder;
 import net.thevpc.nuts.text.NMsg;
 
+import java.util.List;
+
 public class NaruReadlineStmt extends NaruStatement implements Cloneable{
 
     public static final String DEFAULT_BLOCK_SEPARATOR = "≫";
@@ -49,18 +51,19 @@ public class NaruReadlineStmt extends NaruStatement implements Cloneable{
                 ));
                 return;
             }
-            applyLine(task, restored);
+            applyLine(task, restored, task.consumeInputImages());
             return;
         }
 
         String line =task.consumeInput();
+        List<String> images = task.consumeInputImages();
 
         if (line == null) {
             task.defaultAdvance(this);
             return;
         }
 
-        applyLine(task, line);
+        applyLine(task, line, images);
     }
 
     @Override
@@ -74,17 +77,25 @@ public class NaruReadlineStmt extends NaruStatement implements Cloneable{
         return task != null && task.session() != null ? task.session().userActor() : creatorActor;
     }
 
-    private void applyLine(NaruTask task, String line) {
+    private void applyLine(NaruTask task, String line, List<String> images) {
+        List<String> attachedImages = images == null ? List.of() : images;
         switch (task.inputMode()) {
             case LINE: {
+                String effectiveLine = line == null ? "" : line;
+                if (effectiveLine.isBlank() && !attachedImages.isEmpty()) {
+                    effectiveLine = "Please review the attached image(s).";
+                }
                 StringBuilder sb = new StringBuilder();
                 sb.append(task.inputBuffer());
                 if (sb.length() > 0) {
                     sb.append("\n");
                 }
-                sb.append(line);
+                sb.append(effectiveLine);
                 task.inputBuffer("");
                 NaruStatement stmt = task.parseStatement(sb.toString()).orNull();
+                if (stmt instanceof NaruPromptStmt promptStmt && !attachedImages.isEmpty()) {
+                    promptStmt.images(attachedImages);
+                }
                 if (stmt != null) {
                     task.addStatement(stmt.creatorActor(readlineActor(task)));
                 }

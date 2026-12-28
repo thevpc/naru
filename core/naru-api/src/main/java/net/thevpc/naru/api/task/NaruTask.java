@@ -645,6 +645,12 @@ public interface NaruTask extends NToElement {
     // NaruTask — consumes delivered input
     String consumeInput();
 
+    /**
+     * The base64 images delivered with the last line consumed by {@link #consumeInput()},
+     * or an empty list when that input had none.
+     */
+    default List<String> consumeInputImages() { return List.of(); }
+
     NaruTask fireEvent(String eventType, Map<String, NElement> args, NaruEventTarget target, NaruRetentionPolicy retention);
 
     NaruTask sleep(NDuration duration);

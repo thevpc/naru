@@ -390,8 +390,8 @@ public class NaruAnthropicRequestSerializer implements NaruCacheAwareRequestSeri
                 image.set("type", "image");
                 NObjectElementBuilder source = NElement.ofObjectBuilder();
                 source.set("type", "base64");
-                source.set("media_type", "image/jpeg");
-                source.set("data", img);
+                source.set("media_type", NaruImageSupport.mimeType(img));
+                source.set("data", NaruImageSupport.rawBase64(img));
                 image.set("source", source.build());
                 blocks.add(image);
             }

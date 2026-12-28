@@ -332,8 +332,8 @@ public class NaruGeminiNativeRequestSerializer implements NaruCacheAwareRequestS
 
     private static NObjectElementBuilder inlineData(String base64) {
         NObjectElementBuilder data = NElement.ofObjectBuilder();
-        data.set("mime_type", "image/jpeg");
-        data.set("data", base64);
+        data.set("mime_type", NaruImageSupport.mimeType(base64));
+        data.set("data", NaruImageSupport.rawBase64(base64));
         return data;
     }
 

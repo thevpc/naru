@@ -309,15 +309,20 @@ public final class TurnApiHost extends InteractionHost implements NaruTurnEventL
 
         @Override
         public void deliver(String line) {
-            deliver(line, null);
+            deliver(line, (String) null);
         }
 
         @Override
         public void deliver(String line, String idempotencyKey) {
+            deliver(line, java.util.List.of(), idempotencyKey);
+        }
+
+        @Override
+        public void deliver(String line, java.util.List<String> images, String idempotencyKey) {
             if (!answered.compareAndSet(false, true)) {
                 return;
             }
-            NaruInput input = new NaruInput(line == null ? "" : line, requestId, idempotencyKey);
+            NaruInput input = new NaruInput(line == null ? "" : line, requestId, idempotencyKey, images);
             try {
                 NaruTurn turn = submit(input);
                 if (turn != null && turn.result() != null) {

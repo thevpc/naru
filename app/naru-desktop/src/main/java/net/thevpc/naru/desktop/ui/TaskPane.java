@@ -230,8 +230,22 @@ public final class TaskPane extends JPanel implements NaruSessionModel.Listener 
                 protected NaruSessionModel.TaskDetail doInBackground() { return session.taskDetail(r.id()); }
                 protected void done() {
                     detailLoading = false;
-                    try { if (request == detailRequest && shownId == r.id()) detail.setText(friendlyDetail(get())); }
-                    catch (Exception e) { if (request == detailRequest) detail.setText("Task details are temporarily unavailable."); }
+                    try {
+                        if (request == detailRequest && shownId == r.id()) {
+                            NaruSessionModel.TaskDetail d = get();
+                            detail.setText(friendlyDetail(d));
+                            // The label lookup runs beside this detail read. If it settled between
+                            // the snapshot and this completion, the notification it fired was
+                            // skipped while detailLoading was true; re-read once now that it is
+                            // free instead of leaving "Model: resolving…" on screen.
+                            if (d != null && NaruSessionModel.isResolvingModelLabel(d.model())
+                                    && !session.isTaskModelLabelPending(r.id())) {
+                                showSelected();
+                            }
+                        }
+                    } catch (Exception e) {
+                        if (request == detailRequest) detail.setText("Task details are temporarily unavailable.");
+                    }
                     if (shownId >= 0 && request != detailRequest) showSelected();
                 }
             }.execute();

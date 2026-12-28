@@ -7,6 +7,8 @@ import net.thevpc.naru.api.registry.DefaultNaruTool;
 import net.thevpc.naru.api.registry.NaruToolCallContext;
 import net.thevpc.naru.api.registry.NaruToolParameter;
 import net.thevpc.naru.api.registry.NaruToolTags;
+import net.thevpc.naru.api.spawn.NaruAgentProfile;
+import net.thevpc.naru.api.spawn.NaruAgentProfiles;
 import net.thevpc.naru.api.spawn.NaruSpawnContract;
 import net.thevpc.naru.api.spawn.NaruSpawnInherit;
 import net.thevpc.naru.api.spawn.NaruSpawnPolicy;
@@ -108,7 +110,8 @@ public class ModelDelegateTool extends DefaultNaruTool {
             if (target == null) {
                 return "Error: routine (or agent .md) not found: " + routine;
             }
-            if (target.isAgent() && (target.contract() == null || target.contract().isEmpty())) {
+            if (target.isAgent() && !target.profile()
+                    && (target.contract() == null || target.contract().isEmpty())) {
                 return "Error: agent file " + target.agentPath() + " has no spawn contract in its front-matter.";
             }
             // the configured named policy: the model path never picks a policy itself
@@ -142,6 +145,23 @@ public class ModelDelegateTool extends DefaultNaruTool {
             // the delegation prompt travels as a task variable the routine can read
             if (!NBlankable.isBlank(prompt)) {
                 spec.var("delegate.prompt", NElement.of(prompt));
+                spec.var("commandPrompt", NElement.of(prompt));
+            }
+            if (target.isAgent()) {
+                NaruAgentProfile profile = NaruAgentProfiles.findForFile(
+                        task.session(), target.agentPath(), target.spawnKind()).orNull();
+                if (profile != null) {
+                    if (!NBlankable.isBlank(profile.system())
+                            && NBlankable.isBlank(spec.vars().get("naru.agent.system"))) {
+                        spec.var("naru.agent.system", NElement.of(profile.system()));
+                    }
+                    if (!NBlankable.isBlank(profile.model()) && NBlankable.isBlank(spec.model())) {
+                        spec.model(profile.model());
+                    }
+                }
+                if (!NBlankable.isBlank(prompt) && spec.statements().isEmpty()) {
+                    spec.statements("/prompt $commandPrompt");
+                }
             }
             spec.resolveName();
             String warning = checkSkillsRequestedWithoutExtension(task, spec, target.contract());

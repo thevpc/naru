@@ -1,1 +1,3 @@
 net.thevpc.naru.impl.engine.NaruWorkspaceBuilderImpl
+net.thevpc.naru.impl.engine.ProjectSnapshotExtension
+net.thevpc.naru.impl.engine.commands.CustomCommandsExtension

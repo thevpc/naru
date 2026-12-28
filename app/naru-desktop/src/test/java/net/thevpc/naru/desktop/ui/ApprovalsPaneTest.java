@@ -101,6 +101,29 @@ class ApprovalsPaneTest {
     }
 
     @Test
+    void paneBuiltBeforeAttachSwitchesFromUnavailableToReady() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless());
+        EDT.setStrict(true);
+        try {
+            FakeBroker broker = new FakeBroker();
+            onEdt(() -> {
+                NaruSessionModel session = unbootedSession();
+                ApprovalsPane pane = new ApprovalsPane(session);
+                assertTrue(pane.pendingText().contains("unavailable"), pane.pendingText());
+                // The window builds the pane before boot attaches the broker; attaching a broker
+                // with no tickets yet must still repaint the pane out of "unavailable".
+                session.approvals().attach(broker);
+                assertTrue(pane.pendingText().contains("No pending approvals"), pane.pendingText());
+                assertTrue(pane.noteText().contains("No approval requests"), pane.noteText());
+                pane.dispose();
+                session.approvals().detach();
+            });
+        } finally {
+            EDT.setStrict(false);
+        }
+    }
+
+    @Test
     void approvalAlwaysAndDenyAreAvailableAndUninstalledExtensionSaysSo() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless());
         EDT.setStrict(true);

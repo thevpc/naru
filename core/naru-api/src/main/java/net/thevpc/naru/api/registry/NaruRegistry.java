@@ -48,7 +48,11 @@ public interface NaruRegistry {
 
     NaruRegistry registerDirectiveProvider(NaruDirectiveProvider naruDirectiveProvider);
 
-//    NaruRegistry registerDirective(NaruDirective tool);
+    /**
+     * Registers one directive directly, replacing an existing directive with the same name.
+     * Used by features whose directive set is discovered at session open (custom commands).
+     */
+    NaruRegistry registerDirective(NaruDirective directive);
 
     NaruRegistry registerModelProvider(NaruModelProvider tool);
 
