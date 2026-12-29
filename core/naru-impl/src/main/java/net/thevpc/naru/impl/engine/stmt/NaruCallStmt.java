@@ -15,7 +15,7 @@ public class NaruCallStmt extends NaruStatement implements Cloneable {
     }
 
     public NaruCallStmt(NElement element) {
-        super(Type.GOTO, element);
+        super(Type.CALL, element);
         NListContainerElement lc = element.asListContainer().get();
         this.cmd = lc.get("cmd").flatMap(NElement::asStringValue).orNull();
     }

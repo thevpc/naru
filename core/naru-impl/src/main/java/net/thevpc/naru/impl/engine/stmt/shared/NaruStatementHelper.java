@@ -91,6 +91,7 @@ public class NaruStatementHelper {
                 return new NaruReadlineStmt(element);
             case "TOOL_CALL":
                 return new NaruToolCallStmt(element);
+            case "PROMPT":
             case "MODEL_CALL":
                 return new NaruPromptStmt(element);
 //            case "EXEC_ROUTINE_LINE":

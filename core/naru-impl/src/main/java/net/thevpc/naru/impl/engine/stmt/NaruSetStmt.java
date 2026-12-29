@@ -12,13 +12,13 @@ public class NaruSetStmt extends NaruStatement implements Cloneable {
     private final String expression;
 
     public NaruSetStmt(String varName,String expression) {
-        super(Type.PROMPT);
+        super(Type.SET);
         this.varName = varName;
         this.expression = expression;
     }
 
     public NaruSetStmt(NElement element) {
-        super(Type.PROMPT, element);
+        super(Type.SET, element);
         NListContainerElement lc = element.asListContainer().get();
         this.varName = lc.get("varName").flatMap(NElement::asStringValue).orNull();
         this.expression = lc.get("expression").flatMap(NElement::asStringValue).orNull();
