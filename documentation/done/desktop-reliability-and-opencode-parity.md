@@ -3,7 +3,8 @@
 Completed on 2026-12-27 against `origin/main` (`5f11100d`). Scope: source review, a real
 desktop smoke run under Xvfb with local Ollama (`qwen2.5:0.5b`), the full reactor test
 suite, and the desktop suite under both host modes (`InteractionHost` and
-`TurnApiHost`).
+`TurnApiHost`). The deferred P2 parity items were completed in a follow-up pass on
+2026-12-29 (see section 7).
 
 ## 1. Current NARU — what is solid
 
@@ -115,8 +116,8 @@ It should not yet be the only tool where you depend on:
   `~/.config/opencode/AGENTS.md` (falling back to `~/.claude/CLAUDE.md`) followed by
   `AGENTS.md` (per-directory `CLAUDE.md` fallback) from the working directory up to the
   session root, in addition to native `.naru/agent` files. Files are delivered as
-  `NaruSource`-stamped system context. Named external Git/path references remain a P2
-  follow-up.
+  `NaruSource`-stamped system context. Local and remote Git references are covered by the
+  P2 implementation in section 7.
 - [x] **Image/multimodal attachments**: desktop attachment picker accepts PNG/JPEG/GIF/WebP/BMP
   images (signature-checked, 10 MiB per image, 4 images / 20 MiB total) alongside text files.
   `NaruInput`, `NaruInputRequest`, `NaruSession`, the scheduler view and task input queue
@@ -133,8 +134,8 @@ It should not yet be the only tool where you depend on:
 - [x] **External references (local paths)**: `ExternalReferences` reads `references` /
   `naru.references` maps (`alias -> path` or `{path, description}`), resolves relative, home
   and absolute paths, checks READ permission through the access policy, and injects an
-  `EXTERNAL REFERENCES` system block for allowed entries. Remote Git reference checkouts are
-  still a follow-up.
+  `EXTERNAL REFERENCES` system block for allowed entries. Remote Git reference checkouts
+  were added in the P2 follow-up (section 7).
 - [x] **Custom commands**: `CustomCommandsExtension` discovers
   `~/.config/opencode/commands|command/**/*.md` and
   `<project>/.opencode/commands|command/**/*.md`, plus `commands` / `naru.commands` config
@@ -156,22 +157,104 @@ It should not yet be the only tool where you depend on:
   new-session, focus-composer, focus-filter, focus-cycle, rename and settings shortcuts
   (validated Swing key strokes, persisted in preferences, reset to defaults, applied live).
   Right inspector preferred width increased from 1.5× to 2× the session rail.
-- [ ] Browser automation and image-generation tools.
-- [ ] MCP streamable HTTP and full interactive OAuth (authorization-code/PKCE).
-- [ ] True language-server protocol adapter (current diagnostics hook runs configured
+- [x] Browser automation and image-generation tools.
+- [x] MCP streamable HTTP and full interactive OAuth (authorization-code/PKCE).
+- [x] True language-server protocol adapter (current diagnostics hook runs configured
   compiler/linter commands rather than speaking LSP JSON-RPC).
-- [ ] Remote Git reference checkouts and per-agent permission rules beyond tag revocation.
-- [ ] Web/IDE/ACP adapters and JS/TS plugin SDK.
+- [x] Remote Git reference checkouts and per-agent permission rules beyond tag revocation.
+- [x] Web/IDE/ACP adapters. (The JS/TS plugin SDK is intentionally out of scope per request.)
 
 ## 6. Verification run
 
 | Command | Result |
 |---|---|
-| `DISPLAY=:98 mvn -o -B -ntp test` | **BUILD SUCCESS** (full reactor; desktop 439 tests) |
-| `DISPLAY=:98 mvn -o -B -ntp -pl app/naru-desktop -Dnaru.desktop.host=turn test` | **BUILD SUCCESS** (439 tests) |
+| `DISPLAY=:3 mvn -o -B -ntp install` (2026-12-29 follow-up) | **BUILD SUCCESS** (full reactor; desktop 439 tests) |
+| `DISPLAY=:3 mvn -o -B -ntp -pl app/naru-desktop -Dnaru.desktop.host=turn test` | **BUILD SUCCESS** (439 tests) |
 | Targeted P1/P2 tests: `NaruAgentsInstructionsTest`, `ProjectSnapshotExtensionTest`, `NaruInteractiveDeliverTest`, `NaruImageSupportTest`, `McpTransportSupportTest`, `FilePostEditTasksTest`, `MessageAttachmentsTest`, `InputPaneAttachmentTest`, `WebSearchProvidersTest`, `CustomCommandsTest`, `ExternalReferencesTest`, `DesktopKeybindsTest` | **BUILD SUCCESS** |
+| Targeted P2 follow-up tests: `NaruAgentPermissionsTest`, `ExternalReferencesTest`, `McpTransportSupportTest`, `McpToolsetProviderTest`, `FilePostEditTasksTest`, `BrowserToolsTest` (DOM + Chromium/CDP), `ImageGenerateToolTest`, `NaruAdaptersTest`, `NaruToolParityRegressionTest`, `NaruPlanModeToolGateTest` | **BUILD SUCCESS** |
 | Live desktop smoke on Xvfb `:99` with Ollama `qwen2.5:0.5b` | welcome/settings/theme render, new session, model pick, chat reply, approvals ready, attachment chip + attached-content answer |
 
 Note: the desktop UI tests that assert real keyboard focus are order-sensitive on a bare
 Xvfb with no window manager; they pass alone and on a clean full run. A parallel Maven run
 against the same module can also disturb shared test output and is not recommended.
+
+
+## 7. P2 parity follow-up (2026-12-29)
+
+All remaining non-plugin P2 items are implemented and marked done above. The JS/TS plugin
+SDK is intentionally excluded at the user's request.
+
+### Browser automation and image-generation tools
+
+- `modules/web/naru-web-impl` registers `browser_navigate`, `browser_snapshot`,
+  `browser_click`, `browser_type`, `browser_screenshot` and `browser_close` in the `web`
+  toolset. When a Chromium/Chrome executable is available (configured via
+  `naru.browser.executable` or discovered on `PATH`) the session drives it through the
+  DevTools Protocol over WebSocket (headless rendering, JS clicks, typing/form submission,
+  PNG screenshots). When no browser is available — or `naru.browser.backend=dom` is set —
+  a cookie-aware HTTP/DOM browser built on jsoup handles navigation, links, form fields and
+  form submission. Every URL is checked against the access policy before a socket opens;
+  screenshots check file WRITE permission. Click/type/screenshot carry the `write` tag so
+  plan mode does not offer mutating browser actions.
+- `modules/llm/naru-llm-impl` registers `image_generate`, calling an OpenAI-compatible
+  Images API (`naru.image.baseUrl`, `apiKey` with `OPENAI_API_KEY` fallback, `model`,
+  `size`, `quality`, `outputDir`, `timeoutSeconds`) and saving either `b64_json` or a
+  returned image URL to a workspace file. Endpoint FETCH and output-file WRITE are
+  permission-checked; the tool carries `ai`, `network` and `write` tags.
+
+### MCP streamable HTTP and interactive OAuth
+
+- Upgraded `naru-mcp-impl` to MCP Java SDK `2.0.1` and added
+  `McpStreamableHttpToolset` for transport types `mcp-streamable-http`, `mcp-http` and
+  `mcp-streamable` (full endpoint URL preserved, configured auth headers applied to both
+  requests and SSE streams, resources/prompts/instructions still bridged, restartable
+  hibernation policy preserved).
+- `McpOAuth` implements OAuth 2.0 authorization-code + PKCE (S256) for interactive MCP
+  servers: configurable `authorizationUrl`/`tokenUrl`/`clientId`/`clientSecret`/`scope`/
+  `redirectUri` (default ephemeral loopback listener), state validation, browser launch
+  with printed-URL fallback, token exchange with `code_verifier`, token caching under
+  `~/.cache/naru/mcp-oauth` (or `oauth.tokenCache`), and refresh-token reuse. Existing
+  static headers/bearer and client-credentials behavior is unchanged.
+
+### True LSP adapter
+
+- `LspDiagnostics` in `naru-fs-impl` speaks JSON-RPC 2.0 with Content-Length framing to
+  configured language servers after file edits: `initialize`, `initialized`,
+  `textDocument/didOpen`, `textDocument/publishDiagnostics`, `shutdown`/`exit`, with
+  neutral replies to server requests (workspace/configuration, workspaceFolders,
+  registration) and a bounded timeout. Configured through `naru.fs.lsp.commands` or
+  `naru.fs.lsp.servers` (extension/glob map to command string or
+  `{command,args,languageId,timeoutSeconds,initializationOptions}`), gated by
+  `naru.fs.lsp.enabled` and `naru.fs.lsp.timeoutSeconds`; diagnostics are fed back to the
+  model bounded to 6 KB alongside the existing formatter/command diagnostics.
+
+### Remote Git references and per-agent permission rules
+
+- `ExternalReferences` now recognizes remote Git references (object `url`/`git`/
+  `repository` or string URL/`git:` prefix) with `ref`/branch/tag/commit selection,
+  optional `refresh`, and cache checkouts under `.naru/local/references/<alias>-<hash>`
+  using the `git` CLI with non-interactive environment. The remote URL is checked as URL
+  FETCH and the checkout as local READ through the access policy; denied references are
+  never cloned or advertised.
+- `NaruAgentProfiles` parses both the list `permissions:` form and OpenCode's map
+  `permission:` form (including nested `bash: {"git push*": ask}` patterns).
+  `NaruAgentPermissions` compiles those entries into session access-policy rules scoped to
+  the profile's agent actor (`entity`, file/URL/shell/tool resource types, allow/deny/ask,
+  patterns) and applies them from custom commands and `delegate_to_model`, alongside
+  coarse tag revocations/exclusions that now apply only to broad denies. Scoped denies are
+  enforced per resource/command rather than revoking an entire tool tag.
+
+### Web, IDE and ACP adapters
+
+- `NaruHttpTurnServer` serves the self-contained `NaruWebAdapter` chat page at `/`,
+  `/web` and `/index.html` (paste bearer token, session picker, chat), adds CORS/OPTIONS
+  for browser/IDE clients, and accepts base64 `images` in turn JSON.
+- `NaruAcpAdapter` implements Agent Client Protocol JSON-RPC over stdio:
+  `initialize`, `session/new`, `session/prompt` (text, images, embedded resources) with
+  streamed `session/update` / `agent_message_chunk` and `tool_call` notifications,
+  `session/cancel` polling/cancellation, and image prompt capability advertisement.
+- `NaruIdeAdapter` implements a lightweight newline-delimited JSON-RPC stdio adapter for
+  editor extensions: `initialize`, `session/new`, `chat`/`session/prompt` with optional
+  editor context (`file`, `languageId`, selection/content) and images, plus `ping`.
+  `JsonRpcStdio` accepts both newline JSON and Content-Length framing and writes compact
+  JSON lines.

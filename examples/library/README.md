@@ -72,6 +72,40 @@ NaruWorkspace          the runtime: extensions, providers, settings      NaruWor
   part of the API: rules written in Java (`when`, `callTool`), or any function of the request
   (`otherwise`). It is also a complete provider in a couple of hundred lines.
 
+## Running the full feature set as a library / web app
+
+Add the dev profile artifact as a normal dependency to put every feature module on the
+classpath (no desktop, no Nuts app shell required):
+
+```xml
+<dependency>
+  <groupId>net.thevpc.naru.modules</groupId>
+  <artifactId>naru-profile-dev</artifactId>
+  <version>1.2.0.0</version>
+</dependency>
+```
+
+Then use `NaruWorkspace.of().projectDirectory(...)` as in the examples. The full surface
+(tools, LSP/formatter hooks, browser/image tools, MCP, permissions/approvals, skills,
+plans, tasks, RAG/memory, indexes) is discovered from the classpath and works headless.
+
+For a web service, `NaruHttpTurnServer` exposes bearer-authenticated REST/SSE turns, a
+built-in chat page at `/`, HITL input delivery and approval decisions:
+
+- `POST /sessions/{id}/turns` — run a turn; result includes `pendingInputs` when the model
+  asks a question (`ask_user`). Server sessions receive the full dev tool-tag set by
+  default; override with `naru.server.tags` (`none` or a comma-separated list).
+- `GET /sessions/{id}/inputs`, `POST /sessions/{id}/inputs` — list and answer pending input
+  requests (`{"requestId":"...","text":"..."}`).
+- `GET /sessions/{id}/approvals`, `POST /sessions/{id}/approvals/{ticket}` — list and decide
+  permission approval tickets (`{"approve":true,"always":false}`).
+
+`start(port)` binds loopback; use `start("0.0.0.0", port)` when a container/reverse proxy
+must reach it. Session APIs remain bearer-token protected.
+
+See `documentation/done/library-web-and-ai-framework-usability.md` for the full audit and
+the honest comparison against LangChain/LangChain4j/Spring AI.
+
 ## Choosing an entry point
 
 | You want | Use |

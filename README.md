@@ -63,8 +63,9 @@ shell. These projects overlap, but they sit at different layers:
 | --- | --- | --- |
 | [Aider](https://aider.chat/docs/) | Terminal-based AI pair-programming tool | A ready-to-use coding assistant; NARU is a general Java runtime that can host coding or other domain agents. |
 | [OpenCode](https://opencode.ai/) | Open-source coding agent available as terminal, desktop, and IDE experiences | Also a coding-agent product. NARU is more focused on an embeddable runtime and a pluggable full application. |
-| [LangChain4j](https://docs.langchain4j.dev/) | Java library for LLM integrations, tools, agents, and RAG | Closest in language and library use. LangChain4j supplies a broad Java LLM toolbox; NARU emphasizes a durable task/session runtime and microkernel-style application composition. |
+| [LangChain](https://docs.langchain.com/oss/python/langchain/overview) / [LangChain4j](https://docs.langchain4j.dev/) | Python/JS agent framework; Java library for LLM integrations, tools, agents, and RAG | LangChain4j is closest in language and library use. They provide a much broader connector/tracing/ETL catalog; NARU emphasizes a durable task/session runtime, coding-agent tools, permissions/HITL and microkernel-style composition. |
 | [LangGraph](https://langchain-ai.github.io/langgraph/) | Stateful agent/workflow orchestration framework, with Python and JavaScript/TypeScript implementations | Closest in orchestration concerns. LangGraph centers on graph-defined workflows; NARU centers on JVM sessions, tasks, routines, and extensions. |
+| [Spring AI](https://docs.spring.io/spring-ai/reference/) | Spring-friendly AI APIs, starters, advisors, tools, RAG, MCP, observability | Not a drop-in Spring replacement: Spring AI has Spring Boot auto-configuration, broader modality/vector-store/ETL coverage and observability; NARU offers a standalone JVM agent runtime with durable sessions and coding-agent/HITL features. |
 
 NARU is not a claim that these tools are interchangeable. Aider and OpenCode focus on
 the coding-assistant experience; LangChain4j and LangGraph are building blocks for
@@ -155,7 +156,8 @@ One task blocked on a 3-minute LLM call never blocks the others.
 
 → [See the full help](HELP.md) for more examples including databases, IDEs, security tools, and games.
 → [See Examples](examples/README.md) for more examples including databases, IDEs, security tools, and games.
-→ [Use NARU as a Java library](examples/library/README.md): an LLM bridge, a LangChain-style chain, a LangGraph-style graph, and a server that runs one turn per request.
+→ [Use NARU as a Java library](examples/library/README.md): an LLM bridge, a LangChain-style chain, a LangGraph-style graph, a web-ready HTTP server with tools/HITL/approvals, and durable turn handles.
+→ [Library/web parity and framework usability assessment](documentation/done/library-web-and-ai-framework-usability.md): running every feature headless as a library or web app, and how NARU compares as a LangChain/Spring AI alternative.
 
 ---
 
