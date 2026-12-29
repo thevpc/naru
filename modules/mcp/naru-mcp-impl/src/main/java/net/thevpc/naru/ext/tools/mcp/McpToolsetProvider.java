@@ -19,7 +19,7 @@ public class McpToolsetProvider implements NaruToolsetProvider {
 
     @Override
     public List<String> supportedTypes() {
-        return Arrays.asList("mcp-stdio", "mcp-sse");
+        return Arrays.asList("mcp-stdio", "mcp-sse", "mcp-streamable-http");
     }
 
     @Override
@@ -42,7 +42,10 @@ public class McpToolsetProvider implements NaruToolsetProvider {
             case "mcp-stdio": {
                 return hasCommand;
             }
-            case "mcp-sse": {
+            case "mcp-sse":
+            case "mcp-streamable-http":
+            case "mcp-http":
+            case "mcp-streamable": {
                 return hasUrl;
             }
             default:
@@ -58,6 +61,10 @@ public class McpToolsetProvider implements NaruToolsetProvider {
                 return new McpStdioToolset(id, config);
             case "mcp-sse":
                 return new McpSseToolset(id, config);
+            case "mcp-streamable-http":
+            case "mcp-http":
+            case "mcp-streamable":
+                return new McpStreamableHttpToolset(id, config);
             default:
                 throw new NIllegalArgumentException(
                         NMsg.ofC("McpToolsetProvider: unsupported transport type '%s'", config.getStringValue("type").orElse("(missing)"))

@@ -35,13 +35,16 @@ public class McpBackedTool extends DefaultNaruTool {
         return NText.ofPlain(mcpTool.description());
     }
 
+    @SuppressWarnings("unchecked")
     @Override
     public NaruToolDefinition getDefinition(NaruTask task) {
-        // bridge MCP inputSchema → NaruToolDefinition
-        List<NaruToolParameter> params = parseProperties(
-                mcpTool.inputSchema().properties(),
-                mcpTool.inputSchema().required()
-        );
+        // bridge MCP inputSchema (a JSON Schema map) → NaruToolDefinition
+        Map<String, Object> schema = mcpTool.inputSchema();
+        Object propsObj = schema == null ? null : schema.get("properties");
+        Map<String, Object> properties = propsObj instanceof Map<?, ?> ? (Map<String, Object>) propsObj : null;
+        Object reqObj = schema == null ? null : schema.get("required");
+        List<String> required = reqObj instanceof List<?> ? (List<String>) reqObj : null;
+        List<NaruToolParameter> params = parseProperties(properties, required);
         return new NaruToolDefinitionFunction(
                 mcpTool.name(),
                 mcpTool.description(),

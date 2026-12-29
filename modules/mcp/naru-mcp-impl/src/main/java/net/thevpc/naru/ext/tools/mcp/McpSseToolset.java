@@ -45,7 +45,7 @@ public class McpSseToolset implements NaruToolset {
                             // keep HTTP/1.1 compatibility for servers behind older proxies
                             builder.version(HttpClient.Version.HTTP_1_1);
                         })
-                        .customizeRequest(builder -> {
+                        .httpRequestCustomizer((builder, method, endpoint, body, context) -> {
                             for (Map.Entry<String, String> e : headers.entrySet()) {
                                 builder.header(e.getKey(), e.getValue());
                             }

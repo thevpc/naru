@@ -18,5 +18,8 @@ class McpToolsetProviderTest {
         assertTrue(McpToolsetProvider.accepts("", true, false));
         assertTrue(McpToolsetProvider.accepts("mcp-stdio", true, false));
         assertTrue(McpToolsetProvider.accepts("mcp-sse", false, true));
+        assertTrue(McpToolsetProvider.accepts("mcp-streamable-http", false, true));
+        assertTrue(McpToolsetProvider.accepts("mcp-http", false, true));
+        assertFalse(McpToolsetProvider.accepts("mcp-streamable-http", false, false));
     }
 }

@@ -19,10 +19,12 @@ import java.util.Map;
 /**
  * Resolves authentication headers for an MCP transport.
  *
- * <p>Supports static headers, a static bearer token, and the OAuth client-credentials grant
+ * <p>Supports static headers, a static bearer token, the OAuth client-credentials grant
  * ({@code oauth.tokenUrl}, {@code clientId}, {@code clientSecret}, optional {@code scope} and
- * {@code audience}). OAuth tokens are obtained when the toolset opens and carried as
- * {@code Authorization: Bearer …}; the remote endpoint is the only party that sees them.
+ * {@code audience}), and interactive OAuth authorization-code + PKCE when
+ * {@code authorizationUrl} is configured (see {@link McpOAuth}). OAuth tokens are obtained
+ * when the toolset opens and carried as {@code Authorization: Bearer …}; the remote
+ * endpoint is the only party that sees them.
  */
 final class McpTransportSupport {
 
@@ -30,6 +32,11 @@ final class McpTransportSupport {
     }
 
     static Map<String, String> headers(NObjectElement config) {
+        return headers(config, null);
+    }
+
+    static Map<String, String> headers(NObjectElement config,
+                                       java.util.function.Consumer<String> authorizationOpener) {
         Map<String, String> out = new LinkedHashMap<>();
         if (config == null) {
             return out;
@@ -59,7 +66,11 @@ final class McpTransportSupport {
             }
         }
         if (oauth != null && !hasHeader(out, "Authorization")) {
-            String token = fetchClientCredentialsToken(oauth);
+            String token = McpOAuth.isAuthorizationCode(oauth)
+                    ? (authorizationOpener == null
+                        ? McpOAuth.authorizationCodeToken(oauth)
+                        : McpOAuth.authorizationCodeToken(oauth, authorizationOpener))
+                    : fetchClientCredentialsToken(oauth);
             if (!NBlankable.isBlank(token)) {
                 out.put("Authorization", "Bearer " + token);
             }

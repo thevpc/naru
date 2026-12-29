@@ -4,6 +4,7 @@ import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
+import io.modelcontextprotocol.json.McpJsonDefaults;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.registry.NaruTool;
 import net.thevpc.naru.api.registry.NaruToolset;
@@ -51,7 +52,7 @@ public class McpStdioToolset implements NaruToolset {
                 .env(env)
                 .args(args.toArray(new String[0]))
                 .build();
-        client = McpClient.sync(new StdioClientTransport(params)).build();
+        client = McpClient.sync(new StdioClientTransport(params, McpJsonDefaults.getMapper())).build();
         io.modelcontextprotocol.spec.McpSchema.InitializeResult initialized = client.initialize();
         List<NaruTool> all = new ArrayList<>(client.listTools().tools().stream()
                 .map(t -> (NaruTool) new McpBackedTool(t, client))

@@ -25,7 +25,7 @@ public class NaruMcpConfigKeysProvider implements NaruConfigKeyProvider {
     public List<NaruConfigKey> configKeys(NaruSession session) {
         return List.of(
                 NaruConfigKey.of("toolset.mcp",
-                        "MCP toolsets: a map of <id> to {type=mcp-stdio|mcp-sse, command=..., args=[...], url=..., headers={...}, bearer=..., oauth={tokenUrl,clientId,clientSecret,scope}}, read at registration; resources, prompts and server instructions are bridged as tools")
+                        "MCP toolsets: a map of <id> to {type=mcp-stdio|mcp-sse|mcp-streamable-http, command=..., args=[...], url=..., headers={...}, bearer=..., oauth={tokenUrl,authorizationUrl,clientId,clientSecret,scope,redirectUri}}, read at registration; resources, prompts and server instructions are bridged as tools")
         );
     }
 }
