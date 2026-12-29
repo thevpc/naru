@@ -1856,8 +1856,14 @@ public class NaruSessionImpl implements NaruSession, NToElement {
      */
     public void onInputRequested(NaruTask task) {
         ensureNotStopped();
+        String requestId = Long.toString(task.id());
+        if (pendingInputRequests.containsKey(requestId)) {
+            return; // already published when the task parked; scheduler requeue is idempotent
+        }
         NaruInputRequest request = new TaskInputRequest(task);
-        pendingInputRequests.put(request.requestId(), request);
+        if (pendingInputRequests.putIfAbsent(request.requestId(), request) != null) {
+            return;
+        }
         interaction.requestInput(request);
     }
 

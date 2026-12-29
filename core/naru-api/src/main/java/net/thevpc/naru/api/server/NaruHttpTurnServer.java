@@ -2,6 +2,10 @@ package net.thevpc.naru.api.server;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import net.thevpc.naru.api.access.NaruApprovalBroker;
+import net.thevpc.naru.api.access.NaruApprovalTicket;
+import net.thevpc.naru.api.agent.NaruPendingInput;
+import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruBusyPolicy;
 import net.thevpc.naru.api.agent.NaruInput;
 import net.thevpc.naru.api.agent.NaruInteraction;
@@ -46,8 +50,16 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code GET /health}</li>
  *   <li>{@code GET /sessions}</li>
  *   <li>{@code POST /sessions} with optional JSON {@code {"id":"..."}}</li>
- *   <li>{@code POST /sessions/{id}/turns} with turn text (or JSON {@code {"text":"..."}});
- *       add {@code ?stream=true} or {@code Accept: text/event-stream} for SSE chunk/result events.</li>
+ *   <li>{@code POST /sessions/{id}/turns} with turn text (or JSON
+ *       {@code {"text":"...","images":["base64"],"idempotencyKey":"..."}}); add
+ *       {@code ?stream=true} or {@code Accept: text/event-stream} for SSE chunk/result
+ *       events; the result includes {@code pendingInputs} when the agent asks the user.</li>
+ *   <li>{@code GET /sessions/{id}/inputs} and {@code POST /sessions/{id}/inputs} with
+ *       {@code {"requestId":"...","text":"..."}} to list and answer human-in-the-loop
+ *       questions (including {@code ask_user}).</li>
+ *   <li>{@code GET /sessions/{id}/approvals} and
+ *       {@code POST /sessions/{id}/approvals/{ticket}} with {@code {"approve":true,"always":false}}
+ *       to list and decide permission approval tickets.</li>
  * </ul>
  */
 public final class NaruHttpTurnServer implements AutoCloseable {
@@ -90,8 +102,18 @@ public final class NaruHttpTurnServer implements AutoCloseable {
     }
 
     public NaruHttpTurnServer start(int port) throws IOException {
+        return start("127.0.0.1", port);
+    }
+
+    /**
+     * Starts the server on an explicit bind address. The default overload binds loopback
+     * only; a container or remote web deployment that terminates TLS/authentication in front
+     * of NARU can bind {@code 0.0.0.0} here.
+     */
+    public NaruHttpTurnServer start(String bindAddress, int port) throws IOException {
         if (http != null) throw new IllegalStateException("server already started");
-        http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        String host = bindAddress == null || bindAddress.isBlank() ? "127.0.0.1" : bindAddress.trim();
+        http = HttpServer.create(new InetSocketAddress(host, port), 0);
         executor = Executors.newVirtualThreadPerTaskExecutor();
         http.setExecutor(executor);
         http.createContext("/", this::handle);
@@ -104,7 +126,9 @@ public final class NaruHttpTurnServer implements AutoCloseable {
     }
 
     public URI uri() {
-        return URI.create("http://127.0.0.1:" + port());
+        String host = http == null ? "127.0.0.1" : http.getAddress().getHostString();
+        if (host == null || host.isBlank() || "0.0.0.0".equals(host) || "::".equals(host)) host = "127.0.0.1";
+        return URI.create("http://" + host + ":" + port());
     }
 
     @Override
@@ -121,12 +145,29 @@ public final class NaruHttpTurnServer implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         try {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+            String method = exchange.getRequestMethod();
+            String path = exchange.getRequestURI().getPath();
+            if ("OPTIONS".equals(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                exchange.close();
+                return;
+            }
+            if (NaruWebAdapter.serves(method, path)) {
+                byte[] page = NaruWebAdapter.page().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", NaruWebAdapter.CONTENT_TYPE);
+                exchange.sendResponseHeaders(200, page.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(page);
+                }
+                return;
+            }
             if (!authorized(exchange)) {
                 json(exchange, 401, "error", "unauthorized");
                 return;
             }
-            String method = exchange.getRequestMethod();
-            String path = exchange.getRequestURI().getPath();
             if ("GET".equals(method) && "/health".equals(path)) {
                 json(exchange, 200, "status", "ok");
                 return;
@@ -147,6 +188,48 @@ public final class NaruHttpTurnServer implements AutoCloseable {
                     return;
                 }
                 runTurn(exchange, id);
+                return;
+            }
+            if ("POST".equals(method) && path.startsWith("/sessions/") && path.endsWith("/inputs")) {
+                String rawId = path.substring("/sessions/".length(), path.length() - "/inputs".length());
+                String id = URLDecoder.decode(rawId, StandardCharsets.UTF_8);
+                if (!validId(id)) {
+                    json(exchange, 400, "error", "invalid session id");
+                    return;
+                }
+                runTurn(exchange, id);
+                return;
+            }
+            if ("GET".equals(method) && path.startsWith("/sessions/") && path.endsWith("/inputs")) {
+                String rawId = path.substring("/sessions/".length(), path.length() - "/inputs".length());
+                String id = URLDecoder.decode(rawId, StandardCharsets.UTF_8);
+                if (!validId(id)) {
+                    json(exchange, 400, "error", "invalid session id");
+                    return;
+                }
+                pendingInputs(exchange, id);
+                return;
+            }
+            if ("GET".equals(method) && path.startsWith("/sessions/") && path.endsWith("/approvals")) {
+                String rawId = path.substring("/sessions/".length(), path.length() - "/approvals".length());
+                String id = URLDecoder.decode(rawId, StandardCharsets.UTF_8);
+                if (!validId(id)) {
+                    json(exchange, 400, "error", "invalid session id");
+                    return;
+                }
+                approvals(exchange, id);
+                return;
+            }
+            if ("POST".equals(method) && path.startsWith("/sessions/") && path.contains("/approvals/")) {
+                int split = path.indexOf("/approvals/");
+                String rawId = path.substring("/sessions/".length(), split);
+                String id = URLDecoder.decode(rawId, StandardCharsets.UTF_8);
+                String ticket = URLDecoder.decode(path.substring(split + "/approvals/".length()), StandardCharsets.UTF_8);
+                if (!validId(id) || ticket.isBlank()) {
+                    json(exchange, 400, "error", "invalid session or approval id");
+                    return;
+                }
+                decideApproval(exchange, id, ticket);
                 return;
             }
             json(exchange, 404, "error", "not found");
@@ -223,18 +306,27 @@ public final class NaruHttpTurnServer implements AutoCloseable {
     private void runTurn(HttpExchange exchange, String id) throws Exception {
         String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         String text = raw;
+        List<String> images = List.of();
+        String requestId = null;
+        String idempotencyKey = null;
         if (raw.trim().startsWith("{")) {
             try {
                 NElement e = NElementReader.ofJson().read(raw);
-                String parsed = e.asObject().get().getStringValue("text").orNull();
+                var obj = e.asObject().get();
+                String parsed = obj.getStringValue("text").orNull();
                 if (parsed != null) text = parsed;
+                NElement imgEl = obj.get("images").orNull();
+                images = NaruServerSupport.stringArray(imgEl);
+                requestId = firstString(obj, "requestId", "request_id");
+                idempotencyKey = firstString(obj, "idempotencyKey", "idempotency_key");
             } catch (RuntimeException ignored) {
             }
         }
-        if (text == null || text.isBlank()) {
+        if ((text == null || text.isBlank()) && images.isEmpty()) {
             json(exchange, 400, "error", "turn text is required");
             return;
         }
+        if (text == null) text = "";
         knownSessions.add(id);
         boolean stream = exchange.getRequestURI().getQuery() != null
                 && exchange.getRequestURI().getQuery().contains("stream=true");
@@ -246,7 +338,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             exchange.sendResponseHeaders(200, 0);
             try (OutputStream out = exchange.getResponseBody()) {
                 SseInteraction interaction = new SseInteraction(out);
-                NaruTurnResult result = submit(id, text, interaction);
+                NaruTurnResult result = submit(id, text, images, requestId, idempotencyKey, interaction);
                 String json = NElementWriter.ofJson().formatPlain(resultElement(id, result, interaction.answer()));
                 out.write(("event: result\ndata: " + json + "\n\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
@@ -254,7 +346,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             return;
         }
         CaptureInteraction interaction = new CaptureInteraction();
-        NaruTurnResult result = submit(id, text, interaction);
+        NaruTurnResult result = submit(id, text, images, requestId, idempotencyKey, interaction);
         if (result.failure() != null) {
             json(exchange, 500, "error", String.valueOf(result.failure()));
             return;
@@ -268,34 +360,121 @@ public final class NaruHttpTurnServer implements AutoCloseable {
         }
     }
 
-    private NaruTurnResult submit(String id, String text, NaruInteraction interaction) throws Exception {
-        NaruSessionBuilder b = workspace.newSession()
-                .id(id)
-                .interactive()
-                .interaction(interaction)
-                .hibernateAfter(Duration.ZERO)
-                .maxLiveSessions(1000)
-                .busy(NaruBusyPolicy.QUEUE);
-        NaruTaskSpec spec = NaruTaskSpec.of().name("chat");
-        if (model != null) spec.model(model.key().toString());
-        b.task(spec);
-        NaruSessionHandle handle = b.buildHandle();
-        NaruTurn turn = handle.submit(NaruInput.of(text));
-        try {
-            return turn.result().get(5, TimeUnit.MINUTES);
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof Exception ex) throw ex;
-            throw e;
-        }
+    private NaruTurnResult submit(String id, String text, List<String> images,
+                                  String requestId, String idempotencyKey,
+                                  NaruInteraction interaction) throws Exception {
+        NaruInput input = NaruInput.of(text == null ? "" : text, images);
+        if (requestId != null && !requestId.isBlank()) input = input.requestId(requestId);
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) input = input.idempotencyKey(idempotencyKey);
+        return NaruServerSupport.await(workspace, model, id, null, input, interaction);
     }
 
     private static NElement resultElement(String id, NaruTurnResult result, String answer) {
-        return NElement.ofObjectBuilder()
+        var b = NElement.ofObjectBuilder()
                 .set("session", id)
                 .set("status", result == null || result.status() == null ? null : result.status().name())
-                .set("answer", answer == null ? "" : answer)
-                .build();
+                .set("answer", answer == null ? "" : answer);
+        var pending = NElement.ofArrayBuilder();
+        for (NaruPendingInput p : NaruServerSupport.userFacingPendingInputs(
+                result == null ? null : result.pendingInputs())) {
+            pending.add(NaruServerSupport.pendingInputElement(p));
+        }
+        b.set("pendingInputs", pending.build());
+        return b.build();
+    }
+
+    private void pendingInputs(HttpExchange exchange, String id) throws IOException {
+        if (!sessionExists(id)) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        NaruSession session = NaruServerSupport.openSession(workspace, model, id, null);
+        var arr = NElement.ofArrayBuilder();
+        for (NaruPendingInput p : NaruServerSupport.userFacingPendingInputs(session.pendingInputs())) {
+            arr.add(NaruServerSupport.pendingInputElement(p));
+        }
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("session", id)
+                .set("pendingInputs", arr.build())
+                .build());
+    }
+
+    private void approvals(HttpExchange exchange, String id) throws IOException {
+        if (!sessionExists(id)) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        NaruSession session = NaruServerSupport.openSession(workspace, model, id, null);
+        NaruApprovalBroker broker = NaruApprovalBroker.of(session);
+        var tickets = NElement.ofArrayBuilder();
+        if (broker != null) {
+            for (NaruApprovalTicket t : broker.tickets()) {
+                if (t != null) tickets.add(t.toElement());
+            }
+        }
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("session", id)
+                .set("available", broker != null)
+                .set("tickets", tickets.build())
+                .build());
+    }
+
+    private void decideApproval(HttpExchange exchange, String id, String ticketId) throws IOException {
+        String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        Boolean approve = null;
+        boolean always = false;
+        if (raw.trim().startsWith("{")) {
+            try {
+                NElement e = NElementReader.ofJson().read(raw);
+                var obj = e.asObject().get();
+                approve = obj.getBooleanValue("approve").orNull();
+                if (approve == null) {
+                    String decision = obj.getStringValue("decision").orNull();
+                    if (decision != null) approve = "approve".equalsIgnoreCase(decision.trim())
+                            || "allow".equalsIgnoreCase(decision.trim());
+                }
+                always = Boolean.TRUE.equals(obj.getBooleanValue("always").orNull());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (approve == null) {
+            json(exchange, 400, "error", "approve (true/false) is required");
+            return;
+        }
+        if (!sessionExists(id)) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        NaruSession session = NaruServerSupport.openSession(workspace, model, id, null);
+        NaruApprovalBroker broker = NaruApprovalBroker.of(session);
+        if (broker == null) {
+            json(exchange, 409, "error", "approvals extension is not installed");
+            return;
+        }
+        NaruApprovalTicket updated = broker.decide(ticketId, approve, always);
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("session", id)
+                .set("ticket", updated.toElement())
+                .build());
+    }
+
+    private boolean sessionExists(String id) {
+        if (knownSessions.contains(id)) return true;
+        try {
+            for (var info : workspace.sessionCatalog().list()) {
+                if (info != null && id.equals(info.getUuid())) return true;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
+    }
+
+    private static String firstString(net.thevpc.nuts.elem.NObjectElement obj, String... keys) {
+        for (String key : keys) {
+            String v = obj.getStringValue(key).orNull();
+            if (v != null) return v;
+        }
+        return null;
     }
 
     private static boolean validId(String id) {
@@ -303,9 +482,12 @@ public final class NaruHttpTurnServer implements AutoCloseable {
     }
 
     private static void json(HttpExchange exchange, int status, String key, Object value) throws IOException {
-        NElement body = NElement.ofObjectBuilder()
+        jsonElement(exchange, status, NElement.ofObjectBuilder()
                 .set(key, value instanceof NElement el ? el : NElement.of(value))
-                .build();
+                .build());
+    }
+
+    private static void jsonElement(HttpExchange exchange, int status, NElement body) throws IOException {
         byte[] bytes = NElementWriter.ofJson().formatPlain(body).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, bytes.length);

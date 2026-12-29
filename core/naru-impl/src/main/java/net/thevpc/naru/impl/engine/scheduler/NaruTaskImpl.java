@@ -399,6 +399,12 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
     public void requestInput(NMsg prompt) {
         this.pendingPrompt = prompt;
         status(NaruTaskStatus.BLOCKED_ON_INPUT);
+        // Publish the pending request now rather than waiting for the scheduler's post-tick
+        // requeue: a handle driver on another thread can observe BLOCKED_ON_INPUT/hibernate
+        // in that gap and would otherwise report an empty pendingInputs list for a real question.
+        if (session instanceof NaruSessionImpl impl && status == NaruTaskStatus.BLOCKED_ON_INPUT) {
+            impl.onInputRequested(this);
+        }
     }
 
     @Override
@@ -1730,7 +1736,10 @@ public class NaruTaskImpl implements NaruTask, NaruTaskSchedulerView {
             // Visibility is a check too: a tool the actor may not call is never offered
             // to the model, so the denial is invisible instead of a runtime error the
             // model would have to recover from.
-            if (!NaruAccessGuard.isAllowed(this, NaruResource.tool(t.name(), t.tags()), NaruAction.CALL)) {
+            // DENY hides a tool; ASK keeps it visible so a call can create an approval ticket.
+            net.thevpc.naru.api.access.NaruAccessDecision toolAccess =
+                    NaruAccessGuard.check(this, NaruResource.tool(t.name(), t.tags()), NaruAction.CALL);
+            if (!toolAccess.allowed() && !toolAccess.requiresApproval()) {
                 continue;
             }
             if (!mode.acceptToolTags(t.tags())) {
