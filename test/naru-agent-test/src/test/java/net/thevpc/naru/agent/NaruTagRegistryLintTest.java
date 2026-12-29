@@ -143,9 +143,10 @@ public class NaruTagRegistryLintTest {
                 .map(NaruTool::name)
                 .sorted()
                 .toList();
-        assertEquals(List.of("think"), essentials,
-                "the fail-closed gate has exactly one essential tool and it is 'think'. "
-                        + "Everything else must earn its way through a tag: " + essentials);
+        assertEquals(List.of("permission_check", "permission_list", "think"), essentials,
+                "the fail-closed gate has only the declared core essentials: read-only permission "
+                        + "inspection plus the think scratchpad. Everything else must earn its way "
+                        + "through a tag: " + essentials);
     }
 
     // ── every registered grant must open something ───────────────────────────

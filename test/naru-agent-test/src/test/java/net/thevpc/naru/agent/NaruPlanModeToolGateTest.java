@@ -131,8 +131,13 @@ public class NaruPlanModeToolGateTest {
             "memory_add", "memory_search",
             // read-only research / navigation
             "delegate_to_model", "model_list", "web_search", "web_fetch", "routine_list_lines",
-            // tag listing/revocation is a permission edit, not a repo write
-            "tag_list", "tag_remove"
+            // read-only browsing: navigate and inspect snapshots; click/type/screenshot carry write
+            "browser_navigate", "browser_snapshot", "browser_close",
+            // session context maintenance (history-only, undoable, no repo write)
+            "context_compact",
+            // policy/tag inspection and edits are session/permission state, not repo writes
+            "tag_list", "tag_remove", "permission_add", "permission_remove",
+            "permission_check", "permission_list"
     );
 
     @Test

@@ -1,0 +1,215 @@
+package net.thevpc.naru.agent;
+
+import net.thevpc.naru.api.agent.NaruWorkspace;
+import net.thevpc.naru.api.model.NaruModelConfig;
+import net.thevpc.naru.api.model.NaruModelKey;
+import net.thevpc.naru.api.model.NaruModelProvider;
+import net.thevpc.naru.api.model.NaruScriptedModelProvider;
+import net.thevpc.naru.api.server.NaruAcpAdapter;
+import net.thevpc.naru.api.server.NaruHttpTurnServer;
+import net.thevpc.naru.api.server.NaruIdeAdapter;
+import net.thevpc.naru.api.server.NaruWebAdapter;
+import net.thevpc.nuts.Nuts;
+import net.thevpc.nuts.elem.NElement;
+import net.thevpc.nuts.elem.NElementReader;
+import net.thevpc.nuts.elem.NObjectElement;
+import net.thevpc.nuts.ext.NExtensions;
+import net.thevpc.nuts.io.NPath;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+public class NaruAdaptersTest {
+
+    @BeforeAll
+    static void boot() {
+        Nuts.require();
+    }
+
+    private static NaruModelConfig scriptedModel() {
+        return new NaruModelConfig(NaruModelKey.of(
+                NaruScriptedModelProvider.DEFAULT_NAME + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
+    }
+
+    private static NaruScriptedModelProvider offlineModel() {
+        Pattern intro = Pattern.compile("my name is (\\w+)", Pattern.CASE_INSENSITIVE);
+        return new NaruScriptedModelProvider()
+                .when("my name is", r -> {
+                    Matcher matcher = intro.matcher(
+                            r.messages().get(r.messages().size() - 1).getFilteredContent());
+                    return NaruMessageAssistant.answer(matcher.find()
+                            ? "Nice to meet you, " + matcher.group(1) + "!" : "Hello!");
+                });
+    }
+
+    /** Tiny helper so the test does not depend on desktop roles. */
+    private static final class NaruMessageAssistant {
+        static net.thevpc.naru.api.model.NaruMessage answer(String text) {
+            return net.thevpc.naru.api.model.NaruMessage.assistant(text);
+        }
+    }
+
+    private static String jsonId(NObjectElement o) {
+        NElement id = o.get("id").orNull();
+        if (id == null || id.isNull()) return null;
+        String s = id.asStringValue().orNull();
+        return s == null ? String.valueOf(id) : s;
+    }
+
+    @Test
+    void webAdapterServesChatPageAndCorsWithoutAuthentication() throws Exception {
+        Path dir = Files.createTempDirectory("naru-web-adapter-");
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        try (NaruHttpTurnServer server = new NaruHttpTurnServer(ws, "token", scriptedModel()).start(0)) {
+            HttpClient client = HttpClient.newHttpClient();
+            HttpRequest page = HttpRequest.newBuilder(URI.create(server.uri() + "/")).GET().build();
+            HttpResponse<String> response = client.send(page, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode());
+            assertTrue(response.headers().firstValue("Content-Type").orElse("").contains("text/html"));
+            assertTrue(response.headers().firstValue("Access-Control-Allow-Origin").orElse("").equals("*"));
+            assertTrue(response.body().contains("id=\"prompt\""), response.body());
+            assertTrue(response.body().contains("/sessions/"), response.body());
+            assertTrue(NaruWebAdapter.serves("GET", "/web"), "web route serves the page");
+            assertFalse(NaruWebAdapter.serves("POST", "/web"), "only GET is served");
+
+            HttpRequest options = HttpRequest.newBuilder(URI.create(server.uri() + "/sessions"))
+                    .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
+            HttpResponse<String> preflight = client.send(options, HttpResponse.BodyHandlers.ofString());
+            assertEquals(204, preflight.statusCode());
+        }
+    }
+
+    @Test
+    void acpAdapterHandlesInitializeSessionPromptAndStreamingUpdates() throws Exception {
+        Path dir = Files.createTempDirectory("naru-acp-");
+        NExtensions.of().registerInstance(NaruModelProvider.class, offlineModel());
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        PipedInputStream in = new PipedInputStream();
+        PipedOutputStream toAdapter = new PipedOutputStream(in);
+        PipedInputStream fromAdapter = new PipedInputStream();
+        PipedOutputStream adapterOut = new PipedOutputStream(fromAdapter);
+        Thread server = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruAcpAdapter(ws, scriptedModel(), in, adapterOut).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "acp-test");
+        server.start();
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(toAdapter, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(fromAdapter, StandardCharsets.UTF_8));
+        try {
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n");
+            writer.flush();
+            NObjectElement init = readUntilId(reader, "1", new ArrayList<>());
+            assertNotNull(init);
+            assertEquals("naru", init.getObject("result").get().getObject("agentInfo").get().getStringValue("name").get());
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\""
+                    + dir.toString().replace("\\", "\\\\") + "\"}}\n");
+            writer.flush();
+            NObjectElement created = readUntilId(reader, "2", new ArrayList<>());
+            assertNotNull(created);
+            String sessionId = created.getObject("result").get().getStringValue("sessionId").get();
+            assertTrue(sessionId.startsWith("acp-"), sessionId);
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\""
+                    + sessionId + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"Hi, my name is Ada.\"}]}}\n");
+            writer.flush();
+            List<NObjectElement> seen = new ArrayList<>();
+            NObjectElement done = readUntilId(reader, "3", seen);
+            assertNotNull(done, "prompt response must arrive");
+            assertEquals("end_turn", done.getObject("result").get().getStringValue("stopReason").get());
+            boolean sawChunk = false;
+            for (NObjectElement n : seen) {
+                if ("session/update".equals(n.getStringValue("method").orNull())) {
+                    String text = n.toString();
+                    if (text.contains("Nice to meet you, Ada!")) sawChunk = true;
+                }
+            }
+            assertTrue(sawChunk, "agent_message_chunk notification carries the answer: " + seen);
+        } finally {
+            writer.close();
+            reader.close();
+            server.join(5000);
+        }
+    }
+
+    @Test
+    void ideAdapterHandlesChatAndReturnsSessionAndAnswer() throws Exception {
+        Path dir = Files.createTempDirectory("naru-ide-");
+        NExtensions.of().registerInstance(NaruModelProvider.class, offlineModel());
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        PipedInputStream in = new PipedInputStream();
+        PipedOutputStream toAdapter = new PipedOutputStream(in);
+        PipedInputStream fromAdapter = new PipedInputStream();
+        PipedOutputStream adapterOut = new PipedOutputStream(fromAdapter);
+        Thread server = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruIdeAdapter(ws, scriptedModel(), in, adapterOut).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "ide-test");
+        server.start();
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(toAdapter, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(fromAdapter, StandardCharsets.UTF_8));
+        try {
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n");
+            writer.flush();
+            NObjectElement init = readUntilId(reader, "1", new ArrayList<>());
+            assertNotNull(init);
+            assertEquals(true, init.getObject("result").get().getObject("capabilities").get()
+                    .getBooleanValue("chat").get());
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"chat\",\"params\":{"
+                    + "\"sessionId\":\"ide-1\",\"text\":\"Hi, my name is Linus.\","
+                    + "\"context\":{\"file\":\"Main.java\",\"languageId\":\"java\",\"selectionText\":\"int x = 1;\"}}}\n");
+            writer.flush();
+            NObjectElement chat = readUntilId(reader, "2", new ArrayList<>());
+            assertNotNull(chat);
+            assertNotNull(chat.get("result").orNull(), "chat response should be a result: " + chat);
+            assertEquals("Nice to meet you, Linus!", chat.getObject("result").get().getStringValue("answer").get());
+            assertEquals("ide-1", chat.getObject("result").get().getStringValue("sessionId").get());
+        } finally {
+            writer.close();
+            reader.close();
+            server.join(5000);
+        }
+    }
+
+    private static NObjectElement readUntilId(BufferedReader reader, String id, List<NObjectElement> notifications) throws Exception {
+        String line;
+        while ((line = reader.readLine()) != null) {
+            NObjectElement o = NElementReader.ofJson().read(line).asObject().orNull();
+            if (o == null) continue;
+            if (id.equals(jsonId(o))) return o;
+            notifications.add(o);
+        }
+        return null;
+    }
+}
