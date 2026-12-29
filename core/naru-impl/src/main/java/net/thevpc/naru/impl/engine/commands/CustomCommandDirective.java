@@ -6,6 +6,7 @@ import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.registry.NaruDirectiveBase;
 import net.thevpc.naru.api.registry.NaruDirectiveCallContext;
 import net.thevpc.naru.api.routine.NaruStmtResult;
+import net.thevpc.naru.api.spawn.NaruAgentPermissions;
 import net.thevpc.naru.api.spawn.NaruAgentProfile;
 import net.thevpc.naru.api.spawn.NaruAgentProfiles;
 import net.thevpc.naru.api.spawn.NaruSpawnInherit;
@@ -69,6 +70,7 @@ public class CustomCommandDirective extends NaruDirectiveBase {
                 if (command.subagent() == null) {
                     subagent = profile.isSubagent();
                 }
+                NaruAgentPermissions.apply(task.session(), profile);
             }
         }
 
@@ -90,9 +92,16 @@ public class CustomCommandDirective extends NaruDirectiveBase {
             if (!NBlankable.isBlank(system)) {
                 spec.var("naru.agent.system", NElement.of(system));
             }
-            List<String> revoke = permissionRevokedTags(profile == null ? List.of() : profile.permissions());
+            if (profile != null) {
+                spec.actor(NaruAgentPermissions.actorFor(task.session(), profile, task.currentActor()));
+            }
+            List<String> revoke = NaruAgentPermissions.revokedTags(profile);
             if (!revoke.isEmpty()) {
                 spec.revokeTags(revoke.toArray(new String[0]));
+            }
+            List<String> excluded = NaruAgentPermissions.excludedTools(profile);
+            if (!excluded.isEmpty()) {
+                spec.excludeTools(excluded);
             }
             // child commands should retain the parent's capabilities except explicit denies
             spec.inherit(NaruSpawnInherit.TAGS);
@@ -113,7 +122,8 @@ public class CustomCommandDirective extends NaruDirectiveBase {
                     .setSourceName(command.agent()));
         }
         if (profile != null) {
-            applyPermissionDenies(task, profile.permissions());
+            task.currentActor(NaruAgentPermissions.actorFor(task.session(), profile, task.currentActor()));
+            applyPermissionDenies(task, profile);
         }
         task.prependStatement(NaruStatementHelper.ofModelCall(prompt));
         return NaruStmtResult.ofSuccess();
@@ -141,32 +151,12 @@ public class CustomCommandDirective extends NaruDirectiveBase {
         return null;
     }
 
-    private static void applyPermissionDenies(NaruTask task, List<NaruAgentProfile.Permission> permissions) {
-        for (String tag : permissionRevokedTags(permissions)) {
+    private static void applyPermissionDenies(NaruTask task, NaruAgentProfile profile) {
+        for (String tag : NaruAgentPermissions.revokedTags(profile)) {
             task.removeToolTag(tag);
         }
-    }
-
-    private static List<String> permissionRevokedTags(List<NaruAgentProfile.Permission> permissions) {
-        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
-        if (permissions == null) return List.of();
-        for (NaruAgentProfile.Permission p : permissions) {
-            if (p == null || p.action() == null) continue;
-            if (!"deny".equalsIgnoreCase(p.effect())) continue;
-            String a = p.action().trim().toLowerCase(java.util.Locale.ROOT);
-            switch (a) {
-                case "edit", "write", "patch" -> out.add("write");
-                case "shell", "bash" -> out.add("exec");
-                case "webfetch", "websearch", "web", "fetch" -> out.add("network");
-                case "read", "glob", "grep" -> out.add("fs");
-                default -> {
-                    // tool exclusions are also added when the action names a concrete tool
-                    if (a.contains("_")) {
-                        // handled below via exclusions in commands, keep tag mapping conservative
-                    }
-                }
-            }
+        for (String tool : NaruAgentPermissions.excludedTools(profile)) {
+            task.addToolExclusion(tool);
         }
-        return List.copyOf(out);
     }
 }

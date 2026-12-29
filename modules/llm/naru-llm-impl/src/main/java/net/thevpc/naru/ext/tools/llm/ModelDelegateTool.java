@@ -7,6 +7,7 @@ import net.thevpc.naru.api.registry.DefaultNaruTool;
 import net.thevpc.naru.api.registry.NaruToolCallContext;
 import net.thevpc.naru.api.registry.NaruToolParameter;
 import net.thevpc.naru.api.registry.NaruToolTags;
+import net.thevpc.naru.api.spawn.NaruAgentPermissions;
 import net.thevpc.naru.api.spawn.NaruAgentProfile;
 import net.thevpc.naru.api.spawn.NaruAgentProfiles;
 import net.thevpc.naru.api.spawn.NaruSpawnContract;
@@ -157,6 +158,16 @@ public class ModelDelegateTool extends DefaultNaruTool {
                     }
                     if (!NBlankable.isBlank(profile.model()) && NBlankable.isBlank(spec.model())) {
                         spec.model(profile.model());
+                    }
+                    NaruAgentPermissions.apply(task.session(), profile);
+                    spec.actor(NaruAgentPermissions.actorFor(task.session(), profile, task.currentActor()));
+                    List<String> revoke = NaruAgentPermissions.revokedTags(profile);
+                    if (!revoke.isEmpty()) {
+                        spec.revokeTags(revoke.toArray(new String[0]));
+                    }
+                    List<String> excluded = NaruAgentPermissions.excludedTools(profile);
+                    if (!excluded.isEmpty()) {
+                        spec.excludeTools(excluded);
                     }
                 }
                 if (!NBlankable.isBlank(prompt) && spec.statements().isEmpty()) {

@@ -184,37 +184,76 @@ public final class NaruAgentProfiles {
     private static void parseFrontMatter(String header, Map<String, String> meta,
                                          List<NaruAgentProfile.Permission> perms) {
         String[] lines = header.split("\n", -1);
-        boolean inPermissions = false;
+        boolean inMap = false;
+        int parentIndent = -1;
+        int childIndent = -1;
         Map<String, String> current = null;
+        String mapAction = null;
+        int mapActionIndent = -1;
         for (String raw : lines) {
             if (raw.trim().isEmpty() || raw.trim().startsWith("#")) continue;
             int indent = 0;
             while (indent < raw.length() && raw.charAt(indent) == ' ') indent++;
             String s = raw.trim();
-            if (inPermissions) {
-                if (s.startsWith("-")) {
+
+            if (inMap) {
+                boolean listItem = s.startsWith("-");
+                if (!listItem && indent <= parentIndent) {
+                    if (current != null) addPermission(perms, current);
+                    current = null;
+                    inMap = false;
+                } else if (listItem) {
                     if (current != null) addPermission(perms, current);
                     current = new LinkedHashMap<>();
                     String rest = s.substring(1).trim();
                     if (!rest.isEmpty()) {
                         int c = rest.indexOf(':');
-                        if (c > 0) {
-                            current.put(rest.substring(0, c).trim(), unquote(rest.substring(c + 1).trim()));
-                        }
+                        if (c > 0) current.put(rest.substring(0, c).trim(), unquote(rest.substring(c + 1).trim()));
                     }
+                    childIndent = indent;
+                    mapAction = null;
                     continue;
-                }
-                if (current != null && s.contains(":") && indent > 0) {
+                } else {
+                    // Map form: action: effect, or action: followed by a nested pattern -> effect map.
+                    if (current != null && indent > childIndent) {
+                        int c = s.indexOf(':');
+                        if (c > 0) {
+                            current.put(s.substring(0, c).trim(), unquote(s.substring(c + 1).trim()));
+                        }
+                        continue;
+                    }
+                    if (current != null) {
+                        addPermission(perms, current);
+                        current = null;
+                    }
                     int c = s.indexOf(':');
-                    current.put(s.substring(0, c).trim(), unquote(s.substring(c + 1).trim()));
-                    continue;
+                    if (c <= 0) continue;
+                    String key = unquote(s.substring(0, c).trim());
+                    String val = unquote(s.substring(c + 1).trim());
+                    if (indent == childIndent || childIndent < 0) {
+                        if (childIndent < 0) childIndent = indent;
+                        if (val != null && !val.isEmpty()) {
+                            addPermission(perms, permissionEntry(key, val));
+                            mapAction = null;
+                        } else {
+                            mapAction = key;
+                            mapActionIndent = indent;
+                        }
+                    } else if (mapAction != null && indent > mapActionIndent) {
+                        // nested pattern: effect under the current action
+                        addPermission(perms, permissionEntry(mapAction, key + ":" + val));
+                    }
                 }
-                if (current != null) addPermission(perms, current);
-                current = null;
-                inPermissions = false;
+                continue;
             }
-            if (s.equalsIgnoreCase("permissions:")) {
-                inPermissions = true;
+
+            String lower = s.toLowerCase(Locale.ROOT);
+            if (lower.equals("permissions:") || lower.equals("permission:")) {
+                inMap = true;
+                parentIndent = indent;
+                childIndent = -1;
+                current = null;
+                mapAction = null;
                 continue;
             }
             int c = s.indexOf(':');
@@ -227,12 +266,44 @@ public final class NaruAgentProfiles {
         if (current != null) addPermission(perms, current);
     }
 
+    /** Build a permission from a map shorthand key/value; nested maps use "pattern:effect" as key. */
+    private static Map<String, String> permissionEntry(String action, String effectOrPattern) {
+        Map<String, String> m = new LinkedHashMap<>();
+        if (effectOrPattern != null && effectOrPattern.contains(":")) {
+            int c = effectOrPattern.lastIndexOf(':');
+            String resource = unquote(effectOrPattern.substring(0, c).trim());
+            String effect = unquote(effectOrPattern.substring(c + 1).trim());
+            m.put("action", action);
+            m.put("resource", resource);
+            m.put("effect", effect);
+        } else if (isEffect(effectOrPattern)) {
+            m.put("action", action);
+            m.put("resource", "*");
+            m.put("effect", effectOrPattern);
+        } else {
+            // action: some-object key is unusual; treat it as resource with ask default
+            m.put("action", action);
+            m.put("resource", effectOrPattern == null ? "*" : effectOrPattern);
+            m.put("effect", "ask");
+        }
+        return m;
+    }
+
+    private static boolean isEffect(String s) {
+        if (s == null) return false;
+        String v = s.trim().toLowerCase(Locale.ROOT);
+        return v.equals("allow") || v.equals("deny") || v.equals("ask");
+    }
+
     private static void addPermission(List<NaruAgentProfile.Permission> perms, Map<String, String> m) {
+        if (m == null) return;
         String action = m.get("action");
         String resource = m.getOrDefault("resource", "*");
         String effect = m.getOrDefault("effect", "ask");
         if (!NBlankable.isBlank(action)) {
-            perms.add(new NaruAgentProfile.Permission(action, resource, effect));
+            perms.add(new NaruAgentProfile.Permission(action.trim(),
+                    NBlankable.isBlank(resource) ? "*" : resource.trim(),
+                    NBlankable.isBlank(effect) ? "ask" : effect.trim().toLowerCase(Locale.ROOT)));
         }
     }
 
