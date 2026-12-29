@@ -55,7 +55,9 @@ public class NaruCoreConfigKeyProvider implements NaruConfigKeyProvider {
                 NaruConfigKey.of("naru.snapshots.maxBytes",
                         "maximum bytes captured in one project snapshot; larger trees skip the snapshot"),
                 NaruConfigKey.of("references",
-                        "named external path references: map of alias to path or {path, description}")
+                        "named external path references: map of alias to path or {git, ref, description}"),
+                NaruConfigKey.of("naru.server.tags",
+                        "tool tags granted to HTTP/ACP/IDE server sessions; comma-separated, 'none' for text-only, default is the full dev harness")
         );
     }
 }
