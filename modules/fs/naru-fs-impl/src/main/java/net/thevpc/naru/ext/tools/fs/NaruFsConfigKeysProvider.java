@@ -51,7 +51,16 @@ public class NaruFsConfigKeysProvider implements NaruConfigKeyProvider {
                 NaruConfigKey.of("naru.fs.diagnostics.commands",
                         "diagnostics command or map of extension/glob to command; output is fed back to the model"),
                 NaruConfigKey.of("naru.fs.diagnostics.timeoutSeconds",
-                        "seconds a diagnostics command may run after a file edit")
+                        "seconds a diagnostics command may run after a file edit"),
+                NaruConfigKey.of("naru.fs.lsp.enabled",
+                        "run a configured LSP language server after file writes and append publishDiagnostics")
+                        .withValues("true", "false"),
+                NaruConfigKey.of("naru.fs.lsp.commands",
+                        "LSP server command or map of extension/glob to command or {command,args,languageId,timeoutSeconds,initializationOptions}"),
+                NaruConfigKey.of("naru.fs.lsp.servers",
+                        "alias for naru.fs.lsp.commands"),
+                NaruConfigKey.of("naru.fs.lsp.timeoutSeconds",
+                        "seconds an LSP server may take to initialize and publish diagnostics after a file edit")
         );
     }
 }

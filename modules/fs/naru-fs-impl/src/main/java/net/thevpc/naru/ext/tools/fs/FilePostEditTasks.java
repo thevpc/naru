@@ -45,6 +45,7 @@ public final class FilePostEditTasks {
     public static final String DIAGNOSTICS_ENABLED = "naru.fs.diagnostics.enabled";
     public static final String FORMAT_TIMEOUT = "naru.fs.format.timeoutSeconds";
     public static final String DIAGNOSTICS_TIMEOUT = "naru.fs.diagnostics.timeoutSeconds";
+    public static final String LSP_COMMANDS_KEY = LspDiagnostics.COMMANDS;
 
     private static final int MAX_OUTPUT_CHARS = 6_000;
     private static final int MAX_CAPTURED_BYTES = 64 * 1024;
@@ -97,6 +98,12 @@ public final class FilePostEditTasks {
                 }
             }
         }
+        if (NaruTaskConfig.getBoolean(task, LspDiagnostics.ENABLED, true)) {
+            String lsp = LspDiagnostics.diagnose(task, path);
+            if (!NBlankable.isBlank(lsp)) {
+                extra.append(lsp);
+            }
+        }
         return extra.toString();
     }
 
@@ -105,6 +112,11 @@ public final class FilePostEditTasks {
     }
 
     static String commandFor(NaruTask task, String configKey, NPath path) {
+        return valueCommand(configuredValue(task, configKey, path));
+    }
+
+    /** The matching map entry (or the direct value) for a per-extension config key. */
+    static NElement configuredValue(NaruTask task, String configKey, NPath path) {
         NOptional<NElement> found = NaruTaskConfig.find(task, configKey);
         if (!found.isPresent()) {
             return null;
@@ -113,10 +125,7 @@ public final class FilePostEditTasks {
         if (config == null || config.isNull()) {
             return null;
         }
-        String direct = config.asStringValue().orNull();
-        if (direct != null) {
-            return NBlankable.isBlank(direct) ? null : direct;
-        }
+        if (config.isAnyString()) return config;
         NObjectElement map = config.asObject().orNull();
         if (map == null) {
             return null;
@@ -138,8 +147,7 @@ public final class FilePostEditTasks {
                 if (k == null) continue;
                 String kl = k.trim().toLowerCase(Locale.ROOT);
                 if (kl.equals(key)) {
-                    String cmd = valueCommand(pair.value());
-                    if (cmd != null) return cmd;
+                    return pair.value();
                 }
             }
         }
