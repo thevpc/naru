@@ -33,7 +33,16 @@ public class NaruWebConfigKeysProvider implements NaruConfigKeyProvider {
                 NaruConfigKey.of(WebSearchProviders.TAVILY_KEY,
                         "Tavily Search API key"),
                 NaruConfigKey.of(WebSearchProviders.SEARX_URL,
-                        "SearXNG instance search URL, e.g. https://searx.example/search")
+                        "SearXNG instance search URL, e.g. https://searx.example/search"),
+                NaruConfigKey.of("naru.browser.backend",
+                        "browser automation backend: auto (Chromium/CDP when available, HTTP/DOM fallback), cdp, or dom")
+                        .withValues("auto", "cdp", "dom"),
+                NaruConfigKey.of("naru.browser.executable",
+                        "path to a Chromium/Chrome executable used by the browser tools"),
+                NaruConfigKey.of("naru.browser.timeoutSeconds",
+                        "timeout for browser navigation and snapshot requests"),
+                NaruConfigKey.of("naru.browser.userAgent",
+                        "User-Agent header used by the lightweight HTTP/DOM browser backend")
         );
     }
 }

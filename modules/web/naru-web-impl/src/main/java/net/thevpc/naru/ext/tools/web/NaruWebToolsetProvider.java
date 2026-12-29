@@ -38,7 +38,16 @@ public class NaruWebToolsetProvider implements NaruToolsetProvider {
     }
 
     private List<NaruTool> webTools() {
-        return List.of(new WebSearchTool(), new WebFetchTool());
+        return List.of(
+                new WebSearchTool(),
+                new WebFetchTool(),
+                new BrowserTools.NavigateTool(),
+                new BrowserTools.SnapshotTool(),
+                new BrowserTools.ClickTool(),
+                new BrowserTools.TypeTool(),
+                new BrowserTools.ScreenshotTool(),
+                new BrowserTools.CloseTool()
+        );
     }
 
 }
