@@ -60,6 +60,20 @@ public class NaruLlmConfigKeysProvider implements NaruConfigKeyProvider {
                 "retries before a model call is reported as failed"));
         out.add(NaruConfigKey.of("model.retryPeriod",
                 "delay between retries of a model call, e.g. 2s"));
+        out.add(NaruConfigKey.of(ImageGenerateTool.BASE_URL_KEY,
+                "OpenAI-compatible image-generation API base URL (default https://api.openai.com/v1)"));
+        out.add(NaruConfigKey.of(ImageGenerateTool.API_KEY_KEY,
+                "API key for the image-generation endpoint (fallback: OPENAI_API_KEY)"));
+        out.add(NaruConfigKey.of(ImageGenerateTool.MODEL_KEY,
+                "image model name used by image_generate (default gpt-image-1)"));
+        out.add(NaruConfigKey.of(ImageGenerateTool.SIZE_KEY,
+                "default generated image size (default 1024x1024)"));
+        out.add(NaruConfigKey.of(ImageGenerateTool.QUALITY_KEY,
+                "default image quality passed to the image-generation endpoint"));
+        out.add(NaruConfigKey.of(ImageGenerateTool.OUTPUT_DIR_KEY,
+                "directory where image_generate writes files when no path is given"));
+        out.add(NaruConfigKey.of(ImageGenerateTool.TIMEOUT_KEY,
+                "seconds allowed for image generation and downloading the result"));
         // the per-family indexed keys (NaruModelTimeouts.findScoped): only for the
         // families this session actually knows, or completion would offer keys that
         // cannot ever match a model the user can select
