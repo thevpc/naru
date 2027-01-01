@@ -61,6 +61,12 @@ class TurnApiHostModelTest {
             assertTrue(model.isRunning());
             assertFalse(model.isBooting());
             assertEquals(session, host.liveSession(), "the live session is the handle's session");
+            deadline = System.currentTimeMillis() + 5_000;
+            while (System.currentTimeMillis() < deadline
+                    && (model.tasks() == null || model.tasks().isEmpty())) {
+                Thread.sleep(50);
+            }
+            assertNotNull(model.tasks());
             assertTrue(model.tasks().size() >= 1, "the interactive task exists before the first turn");
 
             CountDownLatch finished = new CountDownLatch(1);
