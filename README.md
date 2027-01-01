@@ -160,6 +160,7 @@ One task blocked on a 3-minute LLM call never blocks the others.
 → [Library/web parity and framework usability assessment](documentation/done/library-web-and-ai-framework-usability.md): running every feature headless as a library or web app, and how NARU compares as a LangChain/Spring AI alternative.
 → [Capability expansion: persistent LSP/tools, browser, remote OAuth, structured output, Spring starter, worktrees](documentation/done/capability-expansion-lsp-browser-oauth-structured-output-spring.md).
 → [Runtime cancellation, background shell jobs, and upgraded web client](documentation/done/runtime-cancellation-shell-jobs-and-web-client.md).
+→ [Durable session history API, web history/delete, and ACP session/load](documentation/done/session-history-and-web-session-management.md).
 
 ---
 

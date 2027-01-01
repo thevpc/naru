@@ -47,6 +47,10 @@ with the full `naru-profile-dev` feature set on the plain test classpath and
 - **Long-running work.** `NaruTurn.cancel()` works in the library, HTTP (`/cancel`), ACP
   (`session/cancel`) and IDE adapters; `shell_start`/`shell_output`/`shell_status`/
   `shell_kill` manage session-scoped background processes and are cleaned up on stop.
+- **Durable reconnect/history.** `NaruSessionHistory` reads saved conversations without
+  starting a session; HTTP exposes `GET /sessions/{id}/history` and `DELETE /sessions/{id}`,
+  the built-in web client reloads history and deletes sessions, and ACP `session/load`
+  replays durable history for editor reconnects.
 
 ## Usability versus LangChain / LangChain4j / Spring AI
 
