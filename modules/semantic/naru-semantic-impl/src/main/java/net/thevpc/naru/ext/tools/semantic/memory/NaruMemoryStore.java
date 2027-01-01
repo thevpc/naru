@@ -2,7 +2,7 @@ package net.thevpc.naru.ext.tools.semantic.memory;
 
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.task.NaruTask;
-import net.thevpc.naru.ext.tools.semantic.embed.TfIdfEmbeddingProvider;
+import net.thevpc.naru.ext.tools.semantic.embed.EmbeddingProviders;
 import net.thevpc.naru.ext.tools.semantic.spi.EmbeddingProvider;
 import net.thevpc.nuts.elem.NArrayElement;
 import net.thevpc.nuts.elem.NArrayElementBuilder;
@@ -23,8 +23,10 @@ import java.util.Map;
 /**
  * Persistent, file-backed memory notes with vector search. Entries live under
  * {@code <project>/.naru/local/memory/<scope>.tson}; project and session scopes
- * are separate files. TF-IDF is the default embedding provider; an explicitly
- * disabled provider fails loudly rather than returning a silent empty result.
+ * are separate files. TF-IDF is the default embedding provider; setting
+ * {@code naru.memory.embedding} to a model key (for example
+ * {@code openai/text-embedding-3-small}) uses that provider's native embedding protocol,
+ * and an explicitly disabled provider fails loudly rather than returning a silent empty result.
  */
 public final class NaruMemoryStore {
     public static final String EMBEDDING_ENV = "naru.memory.embedding";
@@ -43,10 +45,7 @@ public final class NaruMemoryStore {
                 ? (session == null ? NPath.ofTempFolder("naru-memory") : session.sessionDir())
                 : session.agent().projectDirectory();
         if (root == null) root = NPath.ofTempFolder("naru-memory");
-        String mode = session == null ? null : session.getSessionEnv(EMBEDDING_ENV)
-                .map(x -> x.asStringValue().orNull()).orNull();
-        EmbeddingProvider provider = ("none".equalsIgnoreCase(mode) || "off".equalsIgnoreCase(mode)
-                || "false".equalsIgnoreCase(mode)) ? null : new TfIdfEmbeddingProvider();
+        EmbeddingProvider provider = EmbeddingProviders.forTask(task);
         return new NaruMemoryStore(root.resolve(".naru/local/memory"), provider);
     }
 

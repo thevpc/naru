@@ -1,7 +1,9 @@
 package net.thevpc.naru.ext.tools.semantic.rag;
 
 import net.thevpc.naru.api.model.NaruMessage;
+import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.ext.tools.semantic.document.DocumentTextExtractor;
+import net.thevpc.naru.ext.tools.semantic.embed.EmbeddingProviders;
 import net.thevpc.naru.ext.tools.semantic.spi.EmbeddingProvider;
 import net.thevpc.nuts.io.NPath;
 
@@ -31,6 +33,11 @@ public final class RagIndex {
 
     public static RagIndex inMemory(EmbeddingProvider embedder) {
         return new RagIndex(embedder, new InMemoryRagVectorStore());
+    }
+
+    /** In-memory index using the task's configured {@code naru.memory.embedding} provider. */
+    public static RagIndex inMemoryForTask(NaruTask task) {
+        return inMemory(EmbeddingProviders.forTask(task));
     }
 
     public EmbeddingProvider embedder() {
