@@ -54,7 +54,7 @@ public class NaruSchedulerImpl implements NaruScheduler {
     private final boolean stopped;
     private volatile boolean shutdownRequested;
 
-    private final Map<Integer, ThreadInfo> workerThreadInfos = new HashMap<>();
+    private final Map<Integer, ThreadInfo> workerThreadInfos = new ConcurrentHashMap<>();
     private volatile boolean runningRetention;
     private volatile boolean runningBlockedDrain;
     private volatile NaruSchedulerStatus schedulerStatus;
@@ -159,7 +159,7 @@ public class NaruSchedulerImpl implements NaruScheduler {
         }
     }
 
-    private void _ensureThreads() {
+    private synchronized void _ensureThreads() {
         int schedulerThreadCount = ((NaruSessionImpl) session).getSchedulerThreadCount();
         for (int i = 0; i < schedulerThreadCount; i++) {
             int idx = i + 1;
@@ -607,7 +607,7 @@ public class NaruSchedulerImpl implements NaruScheduler {
                 notifyTickDone(task);
             }
         } finally {
-            workerThreadInfos.remove(ti.index);
+            workerThreadInfos.remove(ti.index, ti);
             if (workerThreadInfos.isEmpty()) {
                 schedulerStatus = NaruSchedulerStatus.STOPPED;
             }
