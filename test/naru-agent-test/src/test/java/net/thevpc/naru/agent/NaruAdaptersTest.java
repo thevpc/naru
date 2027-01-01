@@ -9,6 +9,7 @@ import net.thevpc.naru.api.server.NaruAcpAdapter;
 import net.thevpc.naru.api.server.NaruHttpTurnServer;
 import net.thevpc.naru.api.server.NaruIdeAdapter;
 import net.thevpc.naru.api.server.NaruWebAdapter;
+import net.thevpc.naru.api.server.NaruOAuthCallbacks;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementReader;
@@ -98,6 +99,31 @@ public class NaruAdaptersTest {
                     .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
             HttpResponse<String> preflight = client.send(options, HttpResponse.BodyHandlers.ofString());
             assertEquals(204, preflight.statusCode());
+        }
+    }
+
+    @Test
+    void httpOauthCallbackCompletesPendingAuthorizationWithoutBearer() throws Exception {
+        Path dir = Files.createTempDirectory("naru-oauth-http-");
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        java.util.concurrent.CompletableFuture<NaruOAuthCallbacks.Result> fut =
+                NaruOAuthCallbacks.register("state-http", "http://auth.example.test/authorize");
+        try (NaruHttpTurnServer server = new NaruHttpTurnServer(ws, "token", scriptedModel()).start(0)) {
+            HttpClient client = HttpClient.newHttpClient();
+            HttpResponse<String> callback = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/oauth/callback?state=state-http&code=code-http"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, callback.statusCode(), callback.body());
+            NaruOAuthCallbacks.Result r = fut.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("code-http", r.code());
+            assertEquals(null, r.error());
+
+            HttpResponse<String> pending = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/oauth/pending"))
+                    .header("Authorization", "Bearer token").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, pending.statusCode(), pending.body());
+            assertTrue(pending.body().contains("pending"), pending.body());
         }
     }
 

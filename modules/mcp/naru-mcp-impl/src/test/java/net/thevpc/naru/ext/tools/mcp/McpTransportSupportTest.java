@@ -22,9 +22,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import net.thevpc.naru.api.server.NaruOAuthCallbacks;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class McpTransportSupportTest {
 
@@ -185,5 +187,52 @@ class McpTransportSupportTest {
                     URLDecoder.decode(v, StandardCharsets.UTF_8));
         }
         return out;
+    }
+
+    @Test
+    void externalRedirectCallbackCompletesThroughHostRegistry() throws Exception {
+        AtomicReference<String> tokenForm = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenForm.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] body = "{\"access_token\":\"remote-token\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            String json = """
+                    {"oauth":{
+                      "authorizationUrl":"http://127.0.0.1:%d/authorize",
+                      "tokenUrl":"http://127.0.0.1:%d/token",
+                      "clientId":"web-client",
+                      "redirectUri":"http://naru.example.test/oauth/callback",
+                      "cache":false
+                    }}
+                    """.formatted(port, port);
+            Map<String, String> headers = McpTransportSupport.headers(config(json), authUrl -> {
+                try {
+                    Map<String, String> q = parseQuery(URI.create(authUrl).getRawQuery());
+                    assertEquals("http://naru.example.test/oauth/callback", q.get("redirect_uri"));
+                    new Thread(() -> {
+                        try {
+                            Thread.sleep(100);
+                            NaruOAuthCallbacks.complete(q.get("state"), "remote-code", null);
+                        } catch (Exception ignored) {
+                        }
+                    }).start();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            assertEquals("Bearer remote-token", headers.get("Authorization"));
+            assertTrue(tokenForm.get().contains("code=remote-code"), tokenForm.get());
+            assertTrue(tokenForm.get().contains("redirect_uri=http"), tokenForm.get());
+        } finally {
+            server.stop(0);
+        }
     }
 }

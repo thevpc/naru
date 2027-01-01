@@ -1,6 +1,7 @@
 package net.thevpc.naru.ext.tools.mcp;
 
 import com.sun.net.httpserver.HttpServer;
+import net.thevpc.naru.api.server.NaruOAuthCallbacks;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementReader;
 import net.thevpc.nuts.elem.NElementWriter;
@@ -128,7 +129,11 @@ final class McpOAuth {
             if (cacheEnabled) saveTokenCache(cachePath, token);
             return access;
         } finally {
-            pending.server().stop(0);
+            if (pending.server() != null) {
+                pending.server().stop(0);
+            } else {
+                NaruOAuthCallbacks.cancel(pending.state());
+            }
         }
     }
 
@@ -150,65 +155,35 @@ final class McpOAuth {
                 oauth.getStringValue("redirect_uri").orNull());
         URI redirect = redirectConfig == null ? URI.create("http://127.0.0.1:0/callback")
                 : URI.create(redirectConfig.trim());
-        if (redirect.getScheme() == null || !redirect.getScheme().equalsIgnoreCase("http")
+        if (redirect.getScheme() == null || !(redirect.getScheme().equalsIgnoreCase("http")
+                || redirect.getScheme().equalsIgnoreCase("https"))
                 || redirect.getHost() == null) {
-            throw new IllegalArgumentException("MCP OAuth interactive flow requires an http:// loopback redirectUri");
+            throw new IllegalArgumentException("MCP OAuth interactive flow requires an http(s) redirectUri");
         }
         String host = redirect.getHost();
-        if (!("127.0.0.1".equals(host) || "localhost".equals(host) || "[::1]".equals(host) || "::1".equals(host))) {
-            throw new IllegalArgumentException("MCP OAuth redirectUri must be a loopback address, got " + redirect);
-        }
-        String path = redirect.getPath() == null || redirect.getPath().isBlank() ? "/callback" : redirect.getPath();
-        HttpServer server;
-        try {
-            server = HttpServer.create(new InetSocketAddress("127.0.0.1", redirect.getPort()), 0);
-        } catch (Exception e) {
-            throw new IllegalStateException("cannot bind MCP OAuth callback listener: " + e.getMessage(), e);
-        }
-        int port = server.getAddress().getPort();
-        String redirectHost = "localhost".equalsIgnoreCase(host) ? "localhost" : "127.0.0.1";
-        String redirectUri = "http://" + redirectHost + ":" + port + path;
-        CompletableFuture<Callback> callback = new CompletableFuture<>();
-        server.createContext(path, exchange -> {
+        boolean loopback = "127.0.0.1".equals(host) || "localhost".equals(host)
+                || "[::1]".equals(host) || "::1".equals(host);
+        String path = redirect.getPath() == null || redirect.getPath().isBlank() ? "/oauth/callback" : redirect.getPath();
+        HttpServer server = null;
+        String redirectUri;
+        if (loopback) {
             try {
-                Map<String, String> q = query(exchange.getRequestURI().getRawQuery());
-                String state = q.get("state");
-                String code = q.get("code");
-                String error = q.get("error");
-                String currentState = stateHolder(server);
-                boolean stateOk = currentState == null || currentState.equals(state);
-                byte[] body;
-                if (!stateOk) {
-                    body = "<html><body>Invalid OAuth state. You can close this window.</body></html>"
-                            .getBytes(StandardCharsets.UTF_8);
-                    exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
-                    exchange.sendResponseHeaders(400, body.length);
-                    exchange.getResponseBody().write(body);
-                } else {
-                    String message = error != null ? "Authorization failed: " + error
-                            : "Authorization complete. You can close this window.";
-                    body = ("<html><body>" + escapeHtml(message) + "</body></html>")
-                            .getBytes(StandardCharsets.UTF_8);
-                    exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
-                    exchange.sendResponseHeaders(200, body.length);
-                    exchange.getResponseBody().write(body);
-                    if (error != null) callback.complete(new Callback(null, error));
-                    else if (code != null) callback.complete(new Callback(code, null));
-                    else callback.complete(new Callback(null, "callback missing code"));
-                }
+                server = HttpServer.create(new InetSocketAddress("127.0.0.1", redirect.getPort()), 0);
             } catch (Exception e) {
-                try {
-                    exchange.sendResponseHeaders(500, -1);
-                } catch (Exception ignored) {
-                }
-            } finally {
-                exchange.close();
+                throw new IllegalStateException("cannot bind MCP OAuth callback listener: " + e.getMessage(), e);
             }
-        });
-        server.start();
+            int port = server.getAddress().getPort();
+            String redirectHost = "localhost".equalsIgnoreCase(host) ? "localhost" : "127.0.0.1";
+            redirectUri = "http://" + redirectHost + ":" + port + path;
+        } else {
+            if (redirectConfig == null) {
+                throw new IllegalArgumentException("MCP OAuth non-loopback flow requires an explicit redirectUri");
+            }
+            redirectUri = redirectConfig.trim();
+            if (redirectUri.contains("#")) redirectUri = redirectUri.substring(0, redirectUri.indexOf('#'));
+        }
 
         String state = randomToken(32);
-        STATE_BY_SERVER.put(server, state);
         String verifier = randomToken(48);
         String challenge = base64Url(sha256(verifier.getBytes(StandardCharsets.US_ASCII)));
         String url = authUrl + (authUrl.contains("?") ? "&" : "?")
@@ -220,6 +195,54 @@ final class McpOAuth {
                 + "&code_challenge_method=S256";
         if (!NBlankable.isBlank(scope)) url += "&scope=" + enc(scope);
         if (!NBlankable.isBlank(resource)) url += "&resource=" + enc(resource);
+
+        CompletableFuture<Callback> callback = new CompletableFuture<>();
+        if (server != null) {
+            final HttpServer localServer = server;
+            localServer.createContext(path, exchange -> {
+                try {
+                    Map<String, String> q = query(exchange.getRequestURI().getRawQuery());
+                    String stateReceived = q.get("state");
+                    String code = q.get("code");
+                    String error = q.get("error");
+                    String currentState = stateHolder(localServer);
+                    boolean stateOk = currentState == null || currentState.equals(stateReceived);
+                    byte[] body;
+                    if (!stateOk) {
+                        body = "<html><body>Invalid OAuth state. You can close this window.</body></html>"
+                                .getBytes(StandardCharsets.UTF_8);
+                        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+                        exchange.sendResponseHeaders(400, body.length);
+                        exchange.getResponseBody().write(body);
+                    } else {
+                        String message = error != null ? "Authorization failed: " + error
+                                : "Authorization complete. You can close this window.";
+                        body = ("<html><body>" + escapeHtml(message) + "</body></html>")
+                                .getBytes(StandardCharsets.UTF_8);
+                        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+                        exchange.sendResponseHeaders(200, body.length);
+                        exchange.getResponseBody().write(body);
+                        if (error != null) callback.complete(new Callback(null, error));
+                        else if (code != null) callback.complete(new Callback(code, null));
+                        else callback.complete(new Callback(null, "callback missing code"));
+                    }
+                } catch (Exception e) {
+                    try {
+                        exchange.sendResponseHeaders(500, -1);
+                    } catch (Exception ignored) {
+                    }
+                } finally {
+                    exchange.close();
+                }
+            });
+            localServer.start();
+            STATE_BY_SERVER.put(localServer, state);
+        } else {
+            NaruOAuthCallbacks.register(state, url).whenComplete((r, t) -> {
+                if (t != null) callback.complete(new Callback(null, t.getMessage() == null ? t.toString() : t.getMessage()));
+                else if (r != null) callback.complete(new Callback(r.code(), r.error()));
+            });
+        }
         return new PendingAuthorization(url, server, callback, redirectUri, state, verifier,
                 tokenUrl, clientId, clientSecret, scope, resource, cachePath(oauth), cachePath(oauth) != null);
     }

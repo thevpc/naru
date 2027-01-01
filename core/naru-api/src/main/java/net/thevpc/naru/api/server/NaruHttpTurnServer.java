@@ -164,6 +164,10 @@ public final class NaruHttpTurnServer implements AutoCloseable {
                 }
                 return;
             }
+            if ("GET".equals(method) && "/oauth/callback".equals(path)) {
+                oauthCallback(exchange);
+                return;
+            }
             if (!authorized(exchange)) {
                 json(exchange, 401, "error", "unauthorized");
                 return;
@@ -174,6 +178,18 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             }
             if ("GET".equals(method) && "/sessions".equals(path)) {
                 json(exchange, 200, "sessions", sessionsElement());
+                return;
+            }
+            if ("GET".equals(method) && "/oauth/pending".equals(path)) {
+                var arr = NElement.ofArrayBuilder();
+                for (NaruOAuthCallbacks.Pending p : NaruOAuthCallbacks.pending()) {
+                    arr.add(NElement.ofObjectBuilder()
+                            .set("state", p.state())
+                            .set("authorizationUrl", p.authorizationUrl())
+                            .set("createdAt", p.createdAt().toString())
+                            .build());
+                }
+                jsonElement(exchange, 200, NElement.ofObjectBuilder().set("pending", arr.build()).build());
                 return;
             }
             if ("POST".equals(method) && "/sessions".equals(path)) {
@@ -249,6 +265,43 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    private void oauthCallback(HttpExchange exchange) throws IOException {
+        Map<String, String> query = queryParams(exchange.getRequestURI().getRawQuery());
+        String state = query.get("state");
+        String code = query.get("code");
+        String error = query.get("error");
+        boolean completed = state != null && NaruOAuthCallbacks.complete(state, code, error);
+        byte[] body;
+        int status;
+        if (completed) {
+            status = 200;
+            body = ("<html><body><h3>NARU OAuth</h3><p>Authorization complete. You can close this window.</p></body></html>")
+                    .getBytes(StandardCharsets.UTF_8);
+        } else {
+            status = 400;
+            body = ("<html><body><h3>NARU OAuth</h3><p>Unknown, expired, or invalid authorization request.</p></body></html>")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        exchange.sendResponseHeaders(status, body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    private static Map<String, String> queryParams(String raw) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (raw == null || raw.isBlank()) return out;
+        for (String part : raw.split("&")) {
+            int eq = part.indexOf('=');
+            String k = eq < 0 ? part : part.substring(0, eq);
+            String v = eq < 0 ? "" : part.substring(eq + 1);
+            out.put(URLDecoder.decode(k, StandardCharsets.UTF_8),
+                    URLDecoder.decode(v, StandardCharsets.UTF_8));
+        }
+        return out;
     }
 
     private boolean authorized(HttpExchange exchange) {
