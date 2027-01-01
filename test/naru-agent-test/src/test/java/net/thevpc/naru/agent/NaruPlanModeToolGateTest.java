@@ -120,7 +120,7 @@ public class NaruPlanModeToolGateTest {
             // code index reads
             "code_symbols", "find_symbol", "project_map", "project_summary",
             // git reads
-            "git_diff", "git_log", "git_status",
+            "git_diff", "git_log", "git_status", "git_worktree_list",
             // semantic search (in-memory index, no repo mutation)
             "semantic_index", "semantic_search",
             // planning itself

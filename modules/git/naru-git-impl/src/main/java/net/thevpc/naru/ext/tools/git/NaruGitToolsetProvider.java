@@ -43,7 +43,10 @@ public class NaruGitToolsetProvider implements NaruToolsetProvider {
                 new GitStatusTool(),
                 new GitDiffTool(),
                 new GitLogTool(),
-                new GitCommitTool()
+                new GitCommitTool(),
+                new GitWorktreeTools.AddTool(),
+                new GitWorktreeTools.ListTool(),
+                new GitWorktreeTools.RemoveTool()
         );
     }
 }

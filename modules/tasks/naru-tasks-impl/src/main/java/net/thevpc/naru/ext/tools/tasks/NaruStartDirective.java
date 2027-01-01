@@ -1,5 +1,9 @@
 package net.thevpc.naru.ext.tools.tasks;
 
+import net.thevpc.naru.api.access.NaruAccessDecision;
+import net.thevpc.naru.api.access.NaruAccessGuard;
+import net.thevpc.naru.api.access.NaruAction;
+import net.thevpc.naru.api.access.NaruResource;
 import net.thevpc.naru.api.model.NaruMessage;
 import net.thevpc.naru.api.model.NaruThinkingResolution;
 import net.thevpc.naru.api.model.NaruThinkingResolver;
@@ -54,11 +58,11 @@ public class NaruStartDirective extends NaruDirectiveBase {
 
     private static final List<String> COMPLETION_FLAGS = List.of(
             "--fork", "--summary", "--window=", "--inherit=", "--add-tags=",
-            "--revoke-tags=", "--exclude-tools=", "--add-skills=", "--policy=", "--thinking=", "--explain");
+            "--revoke-tags=", "--exclude-tools=", "--add-skills=", "--policy=", "--thinking=", "--worktree", "--explain");
 
     public NaruStartDirective() {
         super("start", "task", "start new task");
-        register(new AbstractSubCommand(new SubCommandHelp("<routine>... [name=value...]", "start one or more routines as a single consecutive new task\n<routine> can be routine name or routine path; an agent .md name is also accepted\nNamed inputs (for example, topic=cache) are available as task variables.\n\nflags:\n  --fork | --summary | --window=<n>turns\n  --inherit=tags[,env]\n  --add-tags=<tags> --revoke-tags=<tags>\n  --exclude-tools=<tools> --add-skills=<skills>\n  --policy=<name> (a /spawn-policy defined policy)\n  --explain (resolve and print the policy, spawn nothing)")) {
+        register(new AbstractSubCommand(new SubCommandHelp("<routine>... [name=value...]", "start one or more routines as a single consecutive new task\n<routine> can be routine name or routine path; an agent .md name is also accepted\nNamed inputs (for example, topic=cache) are available as task variables.\n\nflags:\n  --fork | --summary | --window=<n>turns\n  --inherit=tags[,env]\n  --add-tags=<tags> --revoke-tags=<tags>\n  --exclude-tools=<tools> --add-skills=<skills>\n  --policy=<name> (a /spawn-policy defined policy)\n  --worktree (create an isolated git worktree/branch for the child and use it as its working directory)\n  --explain (resolve and print the policy, spawn nothing)")) {
             @Override
             public NaruStmtResult execute(SubCommandContext context, NCmdLine cmdLine) {
                 NaruTask task = context.task();
@@ -68,6 +72,7 @@ public class NaruStartDirective extends NaruDirectiveBase {
                 final NaruSpawnContract[] targetContract = {null};
                 final boolean[] contractWarned = {false};
                 final boolean[] explain = {false};
+                final boolean[] worktree = {false};
                 final boolean[] failed = {false};
                 cmdLine.matcher()
                         .when("--fork").asFlag(a -> {
@@ -116,6 +121,7 @@ public class NaruStartDirective extends NaruDirectiveBase {
                                 fail(task, failed, "invalid --thinking value '%s': %s", v, e.getMessage());
                             }
                         })
+                        .when("--worktree").asFlag(a -> worktree[0] = a.booleanValue())
                         .when("--explain").asFlag(a -> explain[0] = a.booleanValue())
                         .whenNonOption().asArg(a -> {
                             if (a.value() != null) {
@@ -170,12 +176,61 @@ public class NaruStartDirective extends NaruDirectiveBase {
                 if (explain[0]) {
                     return explain(context, task, spec);
                 }
+                if (worktree[0]) {
+                    String error = createWorktree(task, spec);
+                    if (error != null) {
+                        return failAndReturn(context, task, error);
+                    }
+                }
                 NaruTask tt = task.session().newTask(spec)
                         .bg()
                         .unhold();
                 return NaruStmtResult.ofSuccess(NElement.of(tt.id()));
             }
         });
+    }
+
+    private static String createWorktree(NaruTask parent, NaruTaskSpec spec) {
+        java.nio.file.Path repo;
+        try {
+            repo = parent.workingDir().toFile().get().toPath();
+        } catch (RuntimeException e) {
+            return "cannot resolve working directory for --worktree: " + e.getMessage();
+        }
+        String base = spec.name() == null || spec.name().isBlank() ? "task" : spec.name();
+        base = base.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9._-]+", "-");
+        if (base.isBlank()) base = "task";
+        String suffix = Long.toHexString(System.nanoTime());
+        String branch = "naru/" + base + "-" + suffix;
+        java.nio.file.Path root = repo.resolve(".naru").resolve("local").resolve("worktrees");
+        java.nio.file.Path target = root.resolve(base + "-" + suffix);
+        String shell = "git worktree add " + target + " " + branch;
+        NaruResource resource = NaruResource.shell(shell);
+        NaruAccessDecision decision = NaruAccessGuard.check(parent, resource, NaruAction.EXECUTE);
+        if (!decision.allowed()) {
+            return NaruAccessGuard.denyMessage(parent, resource, NaruAction.EXECUTE, decision);
+        }
+        try {
+            java.nio.file.Files.createDirectories(root);
+            ProcessBuilder pb = new ProcessBuilder("git", "-C", repo.toString(),
+                    "worktree", "add", "-q", "-b", branch, target.toString(), "HEAD");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String output = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            if (!p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return "timed out creating git worktree for --worktree";
+            }
+            if (p.exitValue() != 0) {
+                return "could not create git worktree: " + output.strip();
+            }
+            spec.workingDirectory(net.thevpc.nuts.io.NPath.of(target.toString()));
+            spec.var("worktree.path", NElement.ofString(target.toString()));
+            spec.var("worktree.branch", NElement.ofString(branch));
+            return null;
+        } catch (Exception e) {
+            return "could not create git worktree: " + e.getMessage();
+        }
     }
 
     @Override
