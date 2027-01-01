@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import net.thevpc.naru.api.access.NaruApprovalBroker;
 import net.thevpc.naru.api.access.NaruApprovalTicket;
 import net.thevpc.naru.api.agent.NaruPendingInput;
+import net.thevpc.naru.api.agent.NaruReplayItem;
 import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruBusyPolicy;
 import net.thevpc.naru.api.agent.NaruInput;
@@ -13,6 +14,9 @@ import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruSessionBuilder;
 import net.thevpc.naru.api.agent.NaruSessionBusyException;
 import net.thevpc.naru.api.agent.NaruSessionHandle;
+import net.thevpc.naru.api.agent.NaruSessionHistory;
+import net.thevpc.naru.api.agent.NaruToolCallEvent;
+import net.thevpc.naru.api.agent.NaruTranscriptReplay;
 import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
@@ -62,6 +66,9 @@ import java.util.concurrent.TimeUnit;
  *       to list and decide permission approval tickets.</li>
  *   <li>{@code POST /sessions/{id}/cancel} to interrupt active/queued turns for the
  *       session and resolve them as {@code INTERRUPTED}.</li>
+ *   <li>{@code GET /sessions/{id}/history?limit=200} to read the durable transcript
+ *       (text and tool-call items) without activating a session.</li>
+ *   <li>{@code DELETE /sessions/{id}} to delete a saved (non-live) session.</li>
  * </ul>
  */
 public final class NaruHttpTurnServer implements AutoCloseable {
@@ -150,7 +157,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
         try {
             exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
             exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Authorization, Content-Type");
-            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
             String method = exchange.getRequestMethod();
             String path = exchange.getRequestURI().getPath();
             if ("OPTIONS".equals(method)) {
@@ -207,6 +214,26 @@ public final class NaruHttpTurnServer implements AutoCloseable {
                     return;
                 }
                 cancelTurns(exchange, id);
+                return;
+            }
+            if ("GET".equals(method) && path.startsWith("/sessions/") && path.endsWith("/history")) {
+                String rawId = path.substring("/sessions/".length(), path.length() - "/history".length());
+                String id = URLDecoder.decode(rawId, StandardCharsets.UTF_8);
+                if (!validId(id)) {
+                    json(exchange, 400, "error", "invalid session id");
+                    return;
+                }
+                history(exchange, id);
+                return;
+            }
+            if ("DELETE".equals(method) && path.startsWith("/sessions/")
+                    && !path.substring("/sessions/".length()).contains("/")) {
+                String id = URLDecoder.decode(path.substring("/sessions/".length()), StandardCharsets.UTF_8);
+                if (!validId(id)) {
+                    json(exchange, 400, "error", "invalid session id");
+                    return;
+                }
+                deleteSession(exchange, id);
                 return;
             }
             if ("POST".equals(method) && path.startsWith("/sessions/") && path.endsWith("/turns")) {
@@ -326,21 +353,34 @@ public final class NaruHttpTurnServer implements AutoCloseable {
     }
 
     private NElement sessionsElement() {
-        Map<String, String> names = new LinkedHashMap<>();
+        Map<String, net.thevpc.naru.api.agent.NaruResourceInfo> infos = new LinkedHashMap<>();
         try {
             for (var info : workspace.sessionCatalog().list()) {
                 if (info != null && info.getUuid() != null) {
-                    names.put(info.getUuid(), info.getName());
+                    infos.put(info.getUuid(), info);
                 }
             }
         } catch (RuntimeException ignored) {
         }
-        for (String id : knownSessions) names.putIfAbsent(id, null);
+        for (String id : knownSessions) {
+            infos.putIfAbsent(id, new net.thevpc.naru.api.agent.NaruResourceInfo().setUuid(id));
+        }
         NArrayElementBuilder arr = NElement.ofArrayBuilder();
-        names.keySet().stream().sorted().forEach(id -> {
+        infos.keySet().stream().sorted().forEach(id -> {
+            var info = infos.get(id);
             var o = NElement.ofObjectBuilder().set("id", id);
-            String name = names.get(id);
-            if (name != null) o.set("name", name);
+            if (info != null) {
+                if (info.getName() != null) o.set("name", info.getName());
+                if (info.getCreationInstant() != null) o.set("createdAt", info.getCreationInstant().toString());
+                if (info.getModificationInstant() != null) o.set("updatedAt", info.getModificationInstant().toString());
+                if (info.getVisibility() != null) o.set("visibility", info.getVisibility().name());
+            }
+            boolean live = false;
+            try {
+                live = workspace.session(id).isPresent();
+            } catch (RuntimeException ignored) {
+            }
+            o.set("live", live);
             arr.add(o.build());
         });
         return arr.build();
@@ -447,6 +487,128 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             turns.remove(turn);
             if (turns.isEmpty()) activeTurns.remove(id, turns);
         }
+    }
+
+    private record HistoryEntry(long taskId, String taskName, NaruReplayItem item) {
+    }
+
+    private void history(HttpExchange exchange, String id) throws IOException {
+        if (!sessionExists(id)) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        int limit = 200;
+        Map<String, String> query = queryParams(exchange.getRequestURI().getRawQuery());
+        String limitText = query.get("limit");
+        if (limitText != null) {
+            try {
+                limit = Math.max(1, Math.min(1000, Integer.parseInt(limitText.trim())));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        List<HistoryEntry> entries = new ArrayList<>();
+        for (NaruSessionHistory.TaskMessages task : NaruSessionHistory.read(workspace, id)) {
+            for (NaruReplayItem item : NaruTranscriptReplay.replay(task.taskId(), task.messages())) {
+                entries.add(new HistoryEntry(task.taskId(), task.taskName(), item));
+            }
+        }
+        boolean truncated = entries.size() > limit;
+        if (truncated) {
+            entries = new ArrayList<>(entries.subList(entries.size() - limit, entries.size()));
+        }
+        var items = NElement.ofArrayBuilder();
+        for (HistoryEntry entry : entries) {
+            NaruReplayItem item = entry.item();
+            var o = NElement.ofObjectBuilder()
+                    .set("taskId", entry.taskId())
+                    .set("taskName", entry.taskName())
+                    .set("mode", item.mode() == null ? "PROGRESS" : item.mode().name());
+            if (item.isToolCall()) {
+                NaruToolCallEvent tc = item.toolCall();
+                o.set("kind", "tool");
+                if (tc.callId() != null) o.set("toolCallId", tc.callId());
+                if (tc.toolName() != null) o.set("toolName", tc.toolName());
+                if (tc.kind() != null) o.set("status", tc.kind().name());
+                var args = NElement.ofObjectBuilder();
+                for (Map.Entry<String, NElement> a : tc.arguments().entrySet()) {
+                    args.set(a.getKey(), a.getValue());
+                }
+                o.set("arguments", args.build());
+                if (tc.result() != null) o.set("result", tc.result());
+                if (tc.durationMillis() >= 0) o.set("durationMillis", tc.durationMillis());
+            } else {
+                o.set("kind", "text");
+                String role = item.message() != null && item.message().getRole() != null
+                        ? item.message().getRole().name() : "assistant";
+                o.set("role", role);
+                o.set("text", item.text() == null ? "" : NText.of(item.text()).filteredText());
+            }
+            items.add(o.build());
+        }
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("session", id)
+                .set("items", items.build())
+                .set("count", entries.size())
+                .set("truncated", truncated)
+                .build());
+    }
+
+    private void deleteSession(HttpExchange exchange, String id) throws IOException {
+        boolean known = knownSessions.contains(id);
+        boolean saved = false;
+        try {
+            for (var info : workspace.sessionCatalog().list()) {
+                if (info != null && id.equals(info.getUuid())) {
+                    saved = true;
+                    break;
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        if (!known && !saved && !sessionExists(id)) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        Set<NaruTurn> turns = activeTurns.get(id);
+        if (turns != null && !turns.isEmpty()) {
+            json(exchange, 409, "error", "session has an active turn; cancel it before deleting");
+            return;
+        }
+        NaruSession live = null;
+        try {
+            live = workspace.session(id).orNull();
+        } catch (RuntimeException ignored) {
+        }
+        if (live != null) {
+            try {
+                if (live.isRunning()) live.save();
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                live.stop();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        boolean deleted = false;
+        try {
+            // Try even when no row was seen before stopping a live session: saving an
+            // unsaved live session above may have just created the catalog entry.
+            deleted = workspace.sessionCatalog().delete(id);
+        } catch (RuntimeException e) {
+            if (saved) {
+                json(exchange, 500, "error", String.valueOf(e.getMessage()));
+                return;
+            }
+        }
+        knownSessions.remove(id);
+        if (!deleted && !known && !saved) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("session", id)
+                .set("deleted", true)
+                .build());
     }
 
     private void cancelTurns(HttpExchange exchange, String id) throws IOException {

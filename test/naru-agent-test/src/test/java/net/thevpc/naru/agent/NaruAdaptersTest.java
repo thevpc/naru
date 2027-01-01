@@ -1,5 +1,6 @@
 package net.thevpc.naru.agent;
 
+import net.thevpc.naru.api.agent.NaruSessionHistory;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.model.NaruModelKey;
@@ -148,6 +149,69 @@ public class NaruAdaptersTest {
                 });
         NExtensions.of().registerInstance(NaruModelProvider.class, provider);
         return new NaruModelConfig(NaruModelKey.of(providerName + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
+    }
+
+    private static NaruModelConfig rememberingModel(String providerName) {
+        NaruScriptedModelProvider provider = new NaruScriptedModelProvider(providerName)
+                .when("remember alpha", r -> NaruMessageAssistant.answer("alpha remembered"));
+        NExtensions.of().registerInstance(NaruModelProvider.class, provider);
+        return new NaruModelConfig(NaruModelKey.of(providerName + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
+    }
+
+    @Test
+    void httpHistoryAndDeleteExposeSavedConversation() throws Exception {
+        Path dir = Files.createTempDirectory("naru-http-history-");
+        NaruModelConfig model = rememberingModel("history-" + System.nanoTime());
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        try (NaruHttpTurnServer server = new NaruHttpTurnServer(ws, "token", model).start(0)) {
+            HttpClient client = HttpClient.newHttpClient();
+            HttpResponse<String> created = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions"))
+                    .header("Authorization", "Bearer token")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"hist-1\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, created.statusCode(), created.body());
+            HttpResponse<String> turn = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/hist-1/turns"))
+                    .header("Authorization", "Bearer token")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"text\":\"remember alpha\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, turn.statusCode(), turn.body());
+            assertTrue(turn.body().contains("alpha remembered"), turn.body());
+
+            NaruWorkspace fresh = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+            List<NaruSessionHistory.TaskMessages> persisted = NaruSessionHistory.read(fresh, "hist-1");
+            assertFalse(persisted.isEmpty(), "fresh workspace reads saved history");
+            assertTrue(persisted.stream()
+                            .flatMap(t -> t.messages().stream())
+                            .anyMatch(m -> String.valueOf(m.getFilteredContent()).contains("remember alpha")),
+                    "persisted history keeps the user turn");
+
+            HttpResponse<String> history = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/hist-1/history"))
+                    .header("Authorization", "Bearer token").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, history.statusCode(), history.body());
+            NObjectElement historyBody = NElementReader.ofJson().read(history.body()).asObject().get();
+            assertTrue(historyBody.get("items").get().asArray().get().children().size() >= 2, history.body());
+            assertTrue(history.body().contains("remember alpha"), history.body());
+            assertTrue(history.body().contains("alpha remembered"), history.body());
+
+            HttpResponse<String> deleted = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/hist-1"))
+                    .header("Authorization", "Bearer token").DELETE().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, deleted.statusCode(), deleted.body());
+            assertEquals(true, NElementReader.ofJson().read(deleted.body()).asObject().get()
+                    .getBooleanValue("deleted").orNull(), deleted.body());
+            HttpResponse<String> gone = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/hist-1/history"))
+                    .header("Authorization", "Bearer token").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(404, gone.statusCode(), gone.body());
+        }
     }
 
     @Test

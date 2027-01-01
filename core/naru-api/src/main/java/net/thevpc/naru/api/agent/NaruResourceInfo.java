@@ -13,6 +13,10 @@ public class NaruResourceInfo {
         return mode;
     }
 
+    public NaruVisibility getVisibility() {
+        return mode;
+    }
+
     public NaruResourceInfo setVisibility(NaruVisibility mode) {
         this.mode = mode;
         return this;
