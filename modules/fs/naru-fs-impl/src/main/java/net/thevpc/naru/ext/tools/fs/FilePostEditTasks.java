@@ -61,6 +61,12 @@ public final class FilePostEditTasks {
         StringBuilder extra = new StringBuilder();
         if (NaruTaskConfig.getBoolean(task, FORMAT_ENABLED, true)) {
             String command = commandFor(task, FORMAT_COMMANDS, path);
+            if (NBlankable.isBlank(command)) {
+                try {
+                    command = FormatAutoDiscovery.commandFor(task, path.toFile().get().toPath());
+                } catch (RuntimeException ignored) {
+                }
+            }
             if (!NBlankable.isBlank(command)) {
                 byte[] before = readQuietly(path);
                 RunResult run = run(task, command, path, timeoutSeconds(task, FORMAT_TIMEOUT));

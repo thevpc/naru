@@ -45,6 +45,11 @@ public class NaruFsConfigKeysProvider implements NaruConfigKeyProvider {
                         "formatter command or map of extension/glob to command; {file} is replaced with the file path"),
                 NaruConfigKey.of("naru.fs.format.timeoutSeconds",
                         "seconds a formatter command may run after a file edit"),
+                NaruConfigKey.of("naru.fs.format.auto",
+                        "auto-detect an installed formatter when no explicit formatter command matches")
+                        .withValues("true", "false"),
+                NaruConfigKey.of("naru.fs.format.auto.path",
+                        "extra executable search directories for formatter auto-detection (path-separator separated)"),
                 NaruConfigKey.of("naru.fs.diagnostics.enabled",
                         "run the configured diagnostics command after a file edit and append its output")
                         .withValues("true", "false"),
