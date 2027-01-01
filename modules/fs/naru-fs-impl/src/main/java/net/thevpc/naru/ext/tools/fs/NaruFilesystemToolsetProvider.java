@@ -43,6 +43,7 @@ public class NaruFilesystemToolsetProvider implements NaruToolsetProvider {
         return Arrays.asList(
                 new FileReadTool(), new FileWriteTool(), new FileAppendTool(),
                 new FileEditLinesTool(), new FileEditSearchReplaceTool(), new FileCreateTool(),
+                new FilePatchTool(),
                 new FileGrepTool(), new DiffFilesTool(),
                 new GetWorkingDirTool(), new FolderFindTool(), new SetWorkingDirTool(),
                 new LspTools.HoverTool(), new LspTools.DefinitionTool(),
