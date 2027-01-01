@@ -70,19 +70,22 @@ with the full `naru-profile-dev` feature set on the plain test classpath and
   packages; NARU exposes extension points but ships a narrower first-party set.
 - Functional composition APIs (LCEL/Runnable, LangChain4j AI Services/fluent ChatClient),
   Python/JS ecosystems and hosted tracing/eval services.
-- First-class structured-output POJO binding and model-native tool/JSON-schema ergonomics
-  are less extensive than Spring AI/LangChain4j; NARU favors script/routine/task
-  orchestration over fluent Java chain builders.
+- NARU now provides `NaruStructuredOutput` for records/POJOs, nested collections/maps,
+  schema generation and one-call structured prompts; LangChain4j/Spring AI still have
+  more fluent chain/advisor and native JSON-schema ergonomics around model-specific
+  structured-output flags.
 
 **Where Spring AI remains stronger**
 
-- Spring Boot auto-configuration, starters, dependency injection, Actuator/metrics/tracing,
-  WebMVC/WebFlux integration and enterprise deployment conventions.
+- Spring AI has Spring Boot auto-configuration, wider Actuator/metrics/tracing and
+  WebMVC/WebFlux integration. NARU now also ships `naru-spring-boot-starter`
+  (`NaruWorkspace`/optional HTTP server beans, health indicator and `/actuator/naru`
+  endpoint), so basic Spring Boot embedding is available; Spring AI's broader Boot
+  ecosystem and observability integrations are still deeper.
 - Broader model modality coverage (speech/TTS/transcription/moderation/decision) and
-  portable chat-options/structured-output abstractions; much larger vector-store and
-  document-ETL catalog.
-- Community/BOM maturity and Spring ecosystem conventions. NARU is a microkernel runtime
-  with a Nuts-based extension model and its own API, not a Spring starter.
+  much larger vector-store and document-ETL catalog.
+- Community/BOM maturity and Spring ecosystem conventions. NARU remains a microkernel
+  runtime with a Nuts-based extension model and its own API first.
 
 **Verdict**
 

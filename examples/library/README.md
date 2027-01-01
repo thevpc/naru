@@ -103,8 +103,15 @@ built-in chat page at `/`, HITL input delivery and approval decisions:
 `start(port)` binds loopback; use `start("0.0.0.0", port)` when a container/reverse proxy
 must reach it. Session APIs remain bearer-token protected.
 
+For Spring Boot applications, `net.thevpc.naru.integrations:naru-spring-boot-starter`
+auto-configures a `NaruWorkspace`, optional HTTP server (`naru.server.*`) and Actuator
+health/`/actuator/naru` endpoint. `NaruStructuredOutput` parses records/POJOs/collections
+from model JSON with schema instructions; `/start --worktree` isolates parallel child
+tasks in git worktrees.
+
 See `documentation/done/library-web-and-ai-framework-usability.md` for the full audit and
-the honest comparison against LangChain/LangChain4j/Spring AI.
+`documentation/done/capability-expansion-lsp-browser-oauth-structured-output-spring.md`
+for the capability expansion details.
 
 ## Choosing an entry point
 
