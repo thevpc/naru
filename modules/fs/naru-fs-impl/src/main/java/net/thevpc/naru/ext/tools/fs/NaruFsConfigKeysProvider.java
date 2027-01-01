@@ -60,7 +60,12 @@ public class NaruFsConfigKeysProvider implements NaruConfigKeyProvider {
                 NaruConfigKey.of("naru.fs.lsp.servers",
                         "alias for naru.fs.lsp.commands"),
                 NaruConfigKey.of("naru.fs.lsp.timeoutSeconds",
-                        "seconds an LSP server may take to initialize and publish diagnostics after a file edit")
+                        "seconds an LSP server may take to initialize and publish diagnostics after a file edit"),
+                NaruConfigKey.of("naru.fs.lsp.auto",
+                        "auto-detect an installed language server when no explicit LSP server is configured")
+                        .withValues("true", "false"),
+                NaruConfigKey.of("naru.fs.lsp.auto.path",
+                        "extra executable search directories for LSP auto-detection (path-separator separated)")
         );
     }
 }

@@ -62,8 +62,7 @@ final class LspDiagnostics {
 
     static String diagnose(NaruTask task, NPath path) {
         if (task == null || path == null) return "";
-        NElement config = FilePostEditTasks.configuredValue(task, COMMANDS, path);
-        if (config == null) config = FilePostEditTasks.configuredValue(task, SERVERS, path);
+        NElement config = serverConfig(task, path);
         if (config == null || config.isNull()) return "";
         ServerConfig server = parseServer(task, config);
         if (server == null) return "\nLSP diagnostics for " + path.name()
@@ -91,15 +90,27 @@ final class LspDiagnostics {
 
     /** Resolve and return the persistent server for a task/file. */
     static LspSession sessionFor(NaruTask task, NPath path) throws Exception {
-        NElement config = FilePostEditTasks.configuredValue(task, COMMANDS, path);
-        if (config == null) config = FilePostEditTasks.configuredValue(task, SERVERS, path);
+        NElement config = serverConfig(task, path);
         if (config == null || config.isNull()) {
             throw new IllegalStateException("no LSP server configured for " + path.name()
-                    + " (set " + COMMANDS + " or " + SERVERS + ")");
+                    + " (set " + COMMANDS + "/" + SERVERS + " or install a supported language server)");
         }
         ServerConfig server = parseServer(task, config);
         if (server == null) throw new IllegalStateException("invalid LSP server configuration for " + path.name());
         return session(task, path, server, server.timeoutSeconds());
+    }
+
+    private static NElement serverConfig(NaruTask task, NPath path) {
+        NElement config = FilePostEditTasks.configuredValue(task, COMMANDS, path);
+        if (config == null) config = FilePostEditTasks.configuredValue(task, SERVERS, path);
+        if (config == null || config.isNull()) {
+            try {
+                String auto = LspAutoDiscovery.commandFor(task, path.toFile().get().toPath());
+                if (auto != null) config = NElement.of(auto);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return config;
     }
 
     private static LspSession session(NaruTask task, NPath path, ServerConfig cfg, int timeoutSeconds) throws Exception {
