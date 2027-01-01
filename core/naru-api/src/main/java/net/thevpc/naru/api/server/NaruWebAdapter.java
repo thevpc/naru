@@ -45,6 +45,8 @@ public final class NaruWebAdapter {
                   .msg { max-width: 820px; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; line-height: 1.45; }
                   .user { align-self: flex-end; background: #2b3445; }
                   .agent { align-self: flex-start; background: #1d1f24; border: 1px solid #2c2e33; }
+                  .agent.tool { border-color: #34495e; background: #151d26; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+                  .thinking { align-self: flex-start; color: #9da1aa; font-style: italic; background: transparent; border: 0; padding-left: 2px; }
                   .error { color: #ff9c9c; }
                   footer { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid #2c2e33; }
                   footer textarea { resize: vertical; min-height: 44px; max-height: 180px; width: 100%; box-sizing: border-box; }
@@ -65,6 +67,7 @@ public final class NaruWebAdapter {
                   <datalist id="sessionOptions"></datalist>
                   <button id="connect">Connect</button>
                   <button id="newSession">New</button>
+                  <button id="deleteSession">Delete</button>
                   <button id="approvalsBtn">Approvals</button>
                 </header>
                 <main>
@@ -191,6 +194,36 @@ public final class NaruWebAdapter {
                   }
                   return sessions;
                 }
+                function formatToolItem(item) {
+                  let args = '';
+                  try { args = JSON.stringify(item.arguments || {}); } catch (e) { args = '{}'; }
+                  let text = (item.toolName || 'tool') + '(' + args + ')';
+                  if (item.result) text += '\\n' + item.result;
+                  return text;
+                }
+                async function loadHistory() {
+                  log.replaceChildren();
+                  if (!state.session || !state.token) return;
+                  try {
+                    const data = await api('/sessions/' + encodeURIComponent(state.session) + '/history');
+                    for (const item of (data && data.items) || []) {
+                      if (item.kind === 'tool') {
+                        add('agent tool', formatToolItem(item));
+                        continue;
+                      }
+                      const text = item.text || '';
+                      if (!text) continue;
+                      if (item.role === 'user') add('user', text);
+                      else if (item.mode === 'MODEL_THINKING') add('thinking', text);
+                      else if (item.mode === 'PROGRESS') continue;
+                      else add('agent', text);
+                    }
+                  } catch (e) {
+                    if (!String(e.message || '').includes('unknown session')) {
+                      add('agent error', 'History failed: ' + e.message);
+                    }
+                  }
+                }
                 $('newSession').onclick = async () => {
                   state.token = $('token').value.trim();
                   localStorage.setItem('naru.token', state.token);
@@ -200,10 +233,37 @@ public final class NaruWebAdapter {
                     $('session').value = state.session;
                     localStorage.setItem('naru.session', state.session);
                     state.pending = []; state.answerRequestId = null; renderPending();
+                    log.replaceChildren();
                     add('agent', 'Created session: ' + state.session);
                     refreshSessions().catch(() => {});
                   } catch (e) { add('agent error', 'Create failed: ' + e.message); }
                 };
+                $('deleteSession').onclick = async () => {
+                  state.token = $('token').value.trim();
+                  state.session = $('session').value.trim() || state.session;
+                  if (!state.session) return;
+                  const target = state.session;
+                  try {
+                    await api('/sessions/' + encodeURIComponent(target), { method: 'DELETE' });
+                    log.replaceChildren();
+                    add('agent', 'Deleted session ' + target + '.');
+                    state.session = '';
+                    $('session').value = '';
+                    state.pending = []; state.answerRequestId = null; renderPending();
+                    localStorage.removeItem('naru.session');
+                    refreshSessions().catch(() => {});
+                  } catch (e) { add('agent error', 'Delete failed: ' + e.message); }
+                };
+                $('session').addEventListener('change', async () => {
+                  state.session = $('session').value.trim();
+                  state.token = $('token').value.trim();
+                  if (!state.session) return;
+                  localStorage.setItem('naru.session', state.session);
+                  localStorage.setItem('naru.token', state.token);
+                  await loadHistory();
+                  refreshPending();
+                  refreshApprovals();
+                });
                 $('connect').onclick = async () => {
                   state.token = $('token').value.trim();
                   localStorage.setItem('naru.token', state.token);
@@ -216,6 +276,7 @@ public final class NaruWebAdapter {
                     }
                     $('session').value = state.session;
                     localStorage.setItem('naru.session', state.session);
+                    await loadHistory();
                     add('agent', 'Connected. Session: ' + state.session);
                     refreshPending();
                     refreshApprovals();
