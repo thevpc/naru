@@ -1,5 +1,7 @@
 package net.thevpc.naru.api.server;
 
+import net.thevpc.naru.api.access.NaruApprovalBroker;
+import net.thevpc.naru.api.access.NaruApprovalTicket;
 import net.thevpc.naru.api.agent.NaruInput;
 import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
@@ -7,6 +9,7 @@ import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruPendingInput;
 import net.thevpc.naru.api.agent.NaruReplayItem;
 import net.thevpc.naru.api.agent.NaruRole;
+import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruSessionHistory;
 import net.thevpc.naru.api.agent.NaruToolCallEvent;
 import net.thevpc.naru.api.agent.NaruTranscriptReplay;
@@ -108,6 +111,9 @@ public final class NaruAcpAdapter {
             case "initialize" -> initialize(id, message.getObject("params").orNull());
             case "session/new" -> sessionNew(id, message.getObject("params").orNull());
             case "session/load" -> sessionLoad(id, message.getObject("params").orNull());
+            case "session/inputs" -> sessionInputs(id, message.getObject("params").orNull());
+            case "session/approvals" -> sessionApprovals(id, message.getObject("params").orNull());
+            case "session/approval/decide" -> sessionApprovalDecide(id, message.getObject("params").orNull());
             case "authenticate" -> rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder().build()));
             case "session/prompt" -> {
                 NObjectElement params = message.getObject("params").orNull();
@@ -237,6 +243,87 @@ public final class NaruAcpAdapter {
         }
         rpc.write(JsonRpcStdio.response(id,
                 NElement.ofObjectBuilder().set("sessionId", sessionId).build()));
+    }
+
+    private SessionState requireSessionState(NElement id, NObjectElement params, String method) {
+        String sessionId = params == null ? null : params.getStringValue("sessionId").orNull();
+        SessionState state = sessionId == null ? null : sessions.get(sessionId);
+        if (state == null) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "unknown session: " + sessionId));
+            return null;
+        }
+        return state;
+    }
+
+    private void sessionInputs(NElement id, NObjectElement params) {
+        SessionState state = requireSessionState(id, params, "session/inputs");
+        if (state == null) return;
+        NaruSession live = NaruServerSupport.openSession(workspace, model, state.id(), state.cwd());
+        var arr = NElement.ofArrayBuilder();
+        for (NaruPendingInput p : NaruServerSupport.userFacingPendingInputs(live.pendingInputs())) {
+            arr.add(NaruServerSupport.pendingInputElement(p));
+        }
+        rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                .set("sessionId", state.id())
+                .set("pendingInputs", arr.build())
+                .build()));
+    }
+
+    private void sessionApprovals(NElement id, NObjectElement params) {
+        SessionState state = requireSessionState(id, params, "session/approvals");
+        if (state == null) return;
+        NaruSession live = NaruServerSupport.openSession(workspace, model, state.id(), state.cwd());
+        NaruApprovalBroker broker = NaruApprovalBroker.of(live);
+        var arr = NElement.ofArrayBuilder();
+        if (broker != null) {
+            for (NaruApprovalTicket ticket : broker.tickets()) {
+                if (ticket != null) arr.add(ticket.toElement());
+            }
+        }
+        rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                .set("sessionId", state.id())
+                .set("available", broker != null)
+                .set("tickets", arr.build())
+                .build()));
+    }
+
+    private void sessionApprovalDecide(NElement id, NObjectElement params) {
+        SessionState state = requireSessionState(id, params, "session/approval/decide");
+        if (state == null) return;
+        String ticketId = params == null ? null : params.getStringValue("ticket").orNull();
+        if (NBlankable.isBlank(ticketId)) ticketId = params == null ? null : params.getStringValue("id").orNull();
+        if (NBlankable.isBlank(ticketId)) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "ticket is required"));
+            return;
+        }
+        Boolean approve = params.get("approve").orNull() == null ? null : params.getBooleanValue("approve").orNull();
+        if (approve == null) {
+            String decision = params.getStringValue("decision").orNull();
+            if (decision != null) {
+                approve = "approve".equalsIgnoreCase(decision.trim())
+                        || "allow".equalsIgnoreCase(decision.trim());
+            }
+        }
+        if (approve == null) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "approve (true/false) is required"));
+            return;
+        }
+        boolean always = Boolean.TRUE.equals(params.getBooleanValue("always").orNull());
+        NaruSession live = NaruServerSupport.openSession(workspace, model, state.id(), state.cwd());
+        NaruApprovalBroker broker = NaruApprovalBroker.of(live);
+        if (broker == null) {
+            rpc.write(JsonRpcStdio.error(id, -32000, "approvals extension is not installed"));
+            return;
+        }
+        try {
+            NaruApprovalTicket updated = broker.decide(ticketId.trim(), approve, always);
+            rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                    .set("sessionId", state.id())
+                    .set("ticket", updated.toElement())
+                    .build()));
+        } catch (IllegalArgumentException e) {
+            rpc.write(JsonRpcStdio.error(id, -32602, e.getMessage()));
+        }
     }
 
     private void handlePrompt(NElement id, NObjectElement params) {

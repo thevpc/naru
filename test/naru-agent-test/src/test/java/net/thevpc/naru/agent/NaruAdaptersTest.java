@@ -429,6 +429,119 @@ public class NaruAdaptersTest {
     }
 
     @Test
+    void acpApprovalsAndPendingInputQueriesWork() throws Exception {
+        Path dir = Files.createTempDirectory("naru-acp-approvals-");
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        NaruSession seed = ws.newSession()
+                .sessionDir(NPath.of(dir))
+                .interaction(new NaruStreamInteraction(o -> { }))
+                .build();
+        NaruPermissionStore permissionStore = NaruPermissionStore.of(seed);
+        assertNotNull(permissionStore);
+        assertEquals(null, permissionStore.writeProjectRules(List.of(new NaruPermissionRule()
+                .id("acp-ask-write").resourceType(NaruResourceType.TOOL).patterns("file_write")
+                .actions(NaruAction.CALL).effect(NaruAccessEffect.ASK)), NaruAccessEffect.ALLOW));
+
+        String providerName = "acp-approval-" + System.nanoTime();
+        NaruScriptedModelProvider provider = new NaruScriptedModelProvider(providerName)
+                .callTool("write approved", "file_write",
+                        Map.of("path", NElement.of("acp-approved.txt"),
+                                "content", NElement.of("ok\n")),
+                        result -> "done: " + result)
+                .callTool("ask ide", "ask_user",
+                        Map.of("question", NElement.of("What now?")),
+                        result -> "answer: " + result);
+        NExtensions.of().registerInstance(NaruModelProvider.class, provider);
+        NaruModelConfig model = new NaruModelConfig(
+                NaruModelKey.of(providerName + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
+
+        java.nio.channels.Pipe toServerPipe = java.nio.channels.Pipe.open();
+        java.io.InputStream in = java.nio.channels.Channels.newInputStream(toServerPipe.source());
+        java.io.OutputStream toAdapter = java.nio.channels.Channels.newOutputStream(toServerPipe.sink());
+        java.nio.channels.Pipe fromServerPipe = java.nio.channels.Pipe.open();
+        java.io.OutputStream adapterOut = java.nio.channels.Channels.newOutputStream(fromServerPipe.sink());
+        java.io.InputStream fromAdapter = java.nio.channels.Channels.newInputStream(fromServerPipe.source());
+        Thread server = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruAcpAdapter(ws, model, in, adapterOut).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "acp-approval-test");
+        server.start();
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(toAdapter, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(fromAdapter, StandardCharsets.UTF_8));
+        try {
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n");
+            writer.flush();
+            assertNotNull(readUntilId(reader, "1", new ArrayList<>()));
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\""
+                    + dir.toString().replace("\\", "\\\\") + "\"}}\n");
+            writer.flush();
+            NObjectElement created = readUntilId(reader, "2", new ArrayList<>());
+            String sessionId = created.getObject("result").get().getStringValue("sessionId").get();
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\""
+                    + sessionId + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"write approved\"}]}}\n");
+            writer.flush();
+            List<NObjectElement> seen = new ArrayList<>();
+            assertNotNull(readUntilId(reader, "3", seen));
+            assertTrue(seen.toString().contains("APPROVAL REQUIRED"), seen.toString());
+            assertFalse(Files.exists(dir.resolve("acp-approved.txt")));
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/approvals\",\"params\":{\"sessionId\":\""
+                    + sessionId + "\"}}\n");
+            writer.flush();
+            NObjectElement listing = readUntilId(reader, "4", new ArrayList<>());
+            assertNotNull(listing);
+            NElement tickets = listing.getObject("result").get().get("tickets").orNull();
+            assertNotNull(tickets);
+            assertFalse(tickets.asArray().get().children().isEmpty(), listing.toString());
+            String ticketId = tickets.asArray().get().children().get(0).asObject().get().getStringValue("id").get();
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/approval/decide\",\"params\":{\"sessionId\":\""
+                    + sessionId + "\",\"ticket\":\"" + ticketId + "\",\"approve\":true,\"always\":false}}\n");
+            writer.flush();
+            NObjectElement decided = readUntilId(reader, "5", new ArrayList<>());
+            assertNotNull(decided);
+            assertEquals("APPROVED_ONCE", decided.getObject("result").get().getObject("ticket").get()
+                    .getStringValue("status").get());
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\""
+                    + sessionId + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"write approved\"}]}}\n");
+            writer.flush();
+            assertNotNull(readUntilId(reader, "6", new ArrayList<>()));
+            assertTrue(Files.exists(dir.resolve("acp-approved.txt")));
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/new\",\"params\":{\"cwd\":\""
+                    + dir.toString().replace("\\", "\\\\") + "\"}}\n");
+            writer.flush();
+            String inputSession = readUntilId(reader, "7", new ArrayList<>())
+                    .getObject("result").get().getStringValue("sessionId").get();
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\""
+                    + inputSession + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"ask ide\"}]}}\n");
+            writer.flush();
+            assertNotNull(readUntilId(reader, "8", new ArrayList<>()));
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/inputs\",\"params\":{\"sessionId\":\""
+                    + inputSession + "\"}}\n");
+            writer.flush();
+            NObjectElement inputs = readUntilId(reader, "9", new ArrayList<>());
+            assertNotNull(inputs);
+            assertTrue(inputs.toString().contains("What now?"), inputs.toString());
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\""
+                    + inputSession + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"Ada\"}]}}\n");
+            writer.flush();
+            List<NObjectElement> answerUpdates = new ArrayList<>();
+            assertNotNull(readUntilId(reader, "10", answerUpdates));
+            assertTrue(answerUpdates.toString().contains("answer: Ada"), answerUpdates.toString());
+        } finally {
+            writer.close();
+            reader.close();
+            server.join(5000);
+        }
+    }
+
+    @Test
     void acpCancelNotificationCancelsRunningPrompt() throws Exception {
         Path dir = Files.createTempDirectory("naru-acp-cancel-");
         CountDownLatch entered = new CountDownLatch(1);
