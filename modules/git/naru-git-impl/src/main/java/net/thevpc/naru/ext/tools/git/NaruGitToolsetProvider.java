@@ -44,6 +44,7 @@ public class NaruGitToolsetProvider implements NaruToolsetProvider {
                 new GitDiffTool(),
                 new GitLogTool(),
                 new GitCommitTool(),
+                new GitStageTool(),
                 new GitWorktreeTools.AddTool(),
                 new GitWorktreeTools.ListTool(),
                 new GitWorktreeTools.RemoveTool()
