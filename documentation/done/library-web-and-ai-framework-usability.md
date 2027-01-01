@@ -38,12 +38,15 @@ with the full `naru-profile-dev` feature set on the plain test classpath and
   no browser can be opened.
 - **Deployment notes.** `NaruHttpTurnServer` remains loopback-bound by default; a remote
   web deployment uses `start("0.0.0.0", port)` (or another bind address) behind TLS/auth
-  and a reverse proxy. The built-in web
-  page is a dependency-free console, not a full multi-tenant account system; bearer-token
-  auth protects the API. For production multi-user hosting, pass a per-user owner/actor and
-  tune `naru.server.tags` plus the permission policy. Multi-project hosting should use one
-  workspace per project (or separate servers) because a workspace carries one project
-  directory.
+  and a reverse proxy. The built-in web page is a dependency-free console (SSE streaming,
+  image attachments, pending-input answering, approvals and turn cancellation), not a full
+  multi-tenant account system; bearer-token auth protects the API. For production
+  multi-user hosting, pass a per-user owner/actor and tune `naru.server.tags` plus the
+  permission policy. Multi-project hosting should use one workspace per project (or
+  separate servers) because a workspace carries one project directory.
+- **Long-running work.** `NaruTurn.cancel()` works in the library, HTTP (`/cancel`), ACP
+  (`session/cancel`) and IDE adapters; `shell_start`/`shell_output`/`shell_status`/
+  `shell_kill` manage session-scoped background processes and are cleaned up on stop.
 
 ## Usability versus LangChain / LangChain4j / Spring AI
 
