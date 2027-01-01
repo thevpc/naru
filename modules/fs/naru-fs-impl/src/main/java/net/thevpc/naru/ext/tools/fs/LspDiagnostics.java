@@ -1,5 +1,6 @@
 package net.thevpc.naru.ext.tools.fs;
 
+import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruTaskConfig;
 import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.nuts.elem.NArrayElement;
@@ -18,25 +19,26 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Runs a real Language Server Protocol server over stdio after a file edit and returns
- * the {@code textDocument/publishDiagnostics} it emits for that file.
+ * Persistent Language Server Protocol client plus the post-edit diagnostics hook.
  *
- * <p>Configure through {@code naru.fs.lsp.commands} (or {@code naru.fs.lsp.servers}):
- * a command string or a map of extension/glob to either a command string or an object:
- * <pre>
- * naru.fs.lsp.commands: {
- *   "java": { "command": "jdtls", "args": [], "languageId": "java", "timeoutSeconds": 15 }
- * }
- * </pre>
- * The adapter speaks JSON-RPC 2.0 with Content-Length framing: initialize/initialized,
- * didOpen, publishDiagnostics, shutdown/exit. It is one-shot per edited file and bounded
- * by a timeout so a hung language server cannot freeze the tool loop.
+ * <p>Configured through {@code naru.fs.lsp.commands} (or {@code naru.fs.lsp.servers}):
+ * an extension/glob map to a command string or
+ * {@code {command,args,languageId,timeoutSeconds,initializationOptions}}. One language
+ * server process is kept per session/root/command and reused by diagnostics and the
+ * {@code lsp_*} tools (hover, definition, references, completions, code actions), so the
+ * model gets real protocol features rather than spawning a server per request.
  */
 final class LspDiagnostics {
 
@@ -46,6 +48,14 @@ final class LspDiagnostics {
     static final String TIMEOUT = "naru.fs.lsp.timeoutSeconds";
 
     private static final int MAX_OUTPUT_CHARS = 6_000;
+    private static final Map<NaruSession, Map<String, LspSession>> SESSIONS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<String, LspSession> SESSIONLESS =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(LspDiagnostics::closeAll, "naru-lsp-shutdown"));
+    }
 
     private LspDiagnostics() {
     }
@@ -59,7 +69,8 @@ final class LspDiagnostics {
         if (server == null) return "\nLSP diagnostics for " + path.name()
                 + ": invalid server configuration (expected a command string or {command,args}).";
         try {
-            List<Diagnostic> diagnostics = run(task, path, server);
+            LspSession session = session(task, path, server, server.timeoutSeconds());
+            List<Diagnostic> diagnostics = session.diagnose(path.toFile().get().toPath(), server.timeoutSeconds());
             if (diagnostics.isEmpty()) return "";
             StringBuilder sb = new StringBuilder("\nLSP diagnostics for ").append(path.name()).append(":\n");
             int count = 0;
@@ -72,10 +83,83 @@ final class LspDiagnostics {
                 sb.append(line).append('\n');
                 count++;
             }
-            if (count == 0) return "";
-            return sb.toString().stripTrailing();
+            return count == 0 ? "" : sb.toString().stripTrailing();
         } catch (Exception e) {
             return "\nLSP diagnostics unavailable for " + path.name() + ": " + shortMessage(e);
+        }
+    }
+
+    /** Resolve and return the persistent server for a task/file. */
+    static LspSession sessionFor(NaruTask task, NPath path) throws Exception {
+        NElement config = FilePostEditTasks.configuredValue(task, COMMANDS, path);
+        if (config == null) config = FilePostEditTasks.configuredValue(task, SERVERS, path);
+        if (config == null || config.isNull()) {
+            throw new IllegalStateException("no LSP server configured for " + path.name()
+                    + " (set " + COMMANDS + " or " + SERVERS + ")");
+        }
+        ServerConfig server = parseServer(task, config);
+        if (server == null) throw new IllegalStateException("invalid LSP server configuration for " + path.name());
+        return session(task, path, server, server.timeoutSeconds());
+    }
+
+    private static LspSession session(NaruTask task, NPath path, ServerConfig cfg, int timeoutSeconds) throws Exception {
+        String root = task.workingDir() == null ? path.parent().toString() : task.workingDir().toString();
+        String key = String.join("\u0000", cfg.command()) + "|" + cfg.languageId() + "|" + root;
+        Map<String, LspSession> map;
+        NaruSession s = task.session();
+        if (s != null) {
+            synchronized (SESSIONS) {
+                map = SESSIONS.computeIfAbsent(s, k -> new LinkedHashMap<>());
+            }
+        } else {
+            map = SESSIONLESS;
+        }
+        synchronized (map) {
+            LspSession existing = map.get(key);
+            if (existing != null && existing.alive()) {
+                existing.ensureInitialized(cfg, root, timeoutSeconds);
+                return existing;
+            }
+            if (existing != null) existing.close();
+            LspSession created = LspSession.start(cfg, root);
+            try {
+                created.ensureInitialized(cfg, root, timeoutSeconds);
+            } catch (Exception e) {
+                created.close();
+                throw e;
+            }
+            map.put(key, created);
+            return created;
+        }
+    }
+
+    static void closeSession(NaruSession session) {
+        if (session == null) return;
+        Map<String, LspSession> map;
+        synchronized (SESSIONS) {
+            map = SESSIONS.remove(session);
+        }
+        if (map != null) {
+            synchronized (map) {
+                for (LspSession s : map.values()) s.close();
+                map.clear();
+            }
+        }
+    }
+
+    static void closeAll() {
+        synchronized (SESSIONS) {
+            for (Map<String, LspSession> m : SESSIONS.values()) {
+                synchronized (m) {
+                    for (LspSession s : m.values()) s.close();
+                    m.clear();
+                }
+            }
+            SESSIONS.clear();
+        }
+        synchronized (SESSIONLESS) {
+            for (LspSession s : SESSIONLESS.values()) s.close();
+            SESSIONLESS.clear();
         }
     }
 
@@ -85,8 +169,8 @@ final class LspDiagnostics {
         return m.length() > 500 ? m.substring(0, 500) + "…" : m;
     }
 
-    private record ServerConfig(List<String> command, String languageId, int timeoutSeconds,
-                                NElement initializationOptions, Path cwd) {
+    record ServerConfig(List<String> command, String languageId, int timeoutSeconds,
+                        NElement initializationOptions, Path cwd) {
     }
 
     private static ServerConfig parseServer(NaruTask task, NElement value) {
@@ -104,9 +188,7 @@ final class LspDiagnostics {
             NElement argsEl = o.get("args").orNull();
             List<String> args = new ArrayList<>();
             if (argsEl != null && argsEl.isAnyArray()) {
-                for (NElement a : argsEl.asArray().get()) {
-                    a.asStringValue().ifPresent(args::add);
-                }
+                for (NElement a : argsEl.asArray().get()) a.asStringValue().ifPresent(args::add);
             }
             if (args.isEmpty()) command.addAll(splitCommand(cmd));
             else {
@@ -135,197 +217,19 @@ final class LspDiagnostics {
         boolean single = false, doub = false;
         for (int i = 0; i < command.length(); i++) {
             char c = command.charAt(i);
-            if (c == '\'' && !doub) {
-                single = !single;
-            } else if (c == '"' && !single) {
-                doub = !doub;
-            } else if (Character.isWhitespace(c) && !single && !doub) {
+            if (c == '\'' && !doub) single = !single;
+            else if (c == '"' && !single) doub = !doub;
+            else if (Character.isWhitespace(c) && !single && !doub) {
                 if (cur.length() > 0) {
                     out.add(cur.toString());
                     cur.setLength(0);
                 }
             } else if (c == '\\' && !single && i + 1 < command.length()) {
                 cur.append(command.charAt(++i));
-            } else {
-                cur.append(c);
-            }
+            } else cur.append(c);
         }
         if (cur.length() > 0) out.add(cur.toString());
         return out;
-    }
-
-    private static List<Diagnostic> run(NaruTask task, NPath path, ServerConfig cfg) throws Exception {
-        ProcessBuilder pb = new ProcessBuilder(cfg.command());
-        if (cfg.cwd() != null && Files.isDirectory(cfg.cwd())) pb.directory(cfg.cwd().toFile());
-        pb.redirectErrorStream(false);
-        Process process = pb.start();
-        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
-        Thread errReader = Thread.ofVirtual().start(() -> {
-            try (InputStream in = process.getErrorStream()) {
-                byte[] buf = new byte[2048];
-                int n;
-                while ((n = in.read(buf)) >= 0) {
-                    synchronized (stderr) {
-                        if (stderr.size() < 16 * 1024) {
-                            stderr.write(buf, 0, Math.min(n, 16 * 1024 - stderr.size()));
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        });
-        LspConnection conn = new LspConnection(process.getInputStream(), process.getOutputStream());
-        try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(cfg.timeoutSeconds());
-            String root = task.workingDir() == null ? path.parent().toString() : task.workingDir().toString();
-            String rootUri = NPath.of(root).toAbsolute().toFile().get().toPath().toUri().toString();
-            String fileUri = path.toAbsolute().toFile().get().toPath().toUri().toString();
-            String text = Files.readString(path.toFile().get().toPath(), StandardCharsets.UTF_8);
-            String languageId = cfg.languageId() != null ? cfg.languageId() : languageIdFor(path.name());
-
-            var initParams = NElement.ofObjectBuilder()
-                    .set("processId", NElement.ofNull())
-                    .set("clientInfo", NElement.ofObjectBuilder().set("name", "naru").set("version", "1.2").build())
-                    .set("rootUri", rootUri)
-                    .set("rootPath", root)
-                    .set("workspaceFolders", NElement.ofArrayBuilder()
-                            .add(NElement.ofObjectBuilder().set("uri", rootUri).set("name", "workspace").build())
-                            .build())
-                    .set("capabilities", NElement.ofObjectBuilder()
-                            .set("textDocument", NElement.ofObjectBuilder()
-                                    .set("synchronization", NElement.ofObjectBuilder().set("didSave", true).build())
-                                    .set("publishDiagnostics", NElement.ofObjectBuilder().build())
-                                    .build())
-                            .set("workspace", NElement.ofObjectBuilder()
-                                    .set("configuration", true)
-                                    .set("workspaceFolders", true)
-                                    .build())
-                            .build());
-            if (cfg.initializationOptions() != null) {
-                initParams.set("initializationOptions", cfg.initializationOptions());
-            }
-            conn.sendRequest(1, "initialize", initParams.build());
-            NObjectElement initResponse = awaitResponse(conn, 1, deadline);
-            NElement error = initResponse == null ? null : initResponse.get("error").orNull();
-            if (error != null && !error.isNull()) {
-                throw new IllegalStateException("initialize error: " + NElementWriter.ofJson().formatPlain(error));
-            }
-            conn.sendNotification("initialized", NElement.ofObjectBuilder().build());
-
-            var didOpen = NElement.ofObjectBuilder()
-                    .set("textDocument", NElement.ofObjectBuilder()
-                            .set("uri", fileUri)
-                            .set("languageId", languageId)
-                            .set("version", 1)
-                            .set("text", text)
-                            .build())
-                    .build();
-            conn.sendNotification("textDocument/didOpen", didOpen);
-
-            List<Diagnostic> diagnostics = new ArrayList<>();
-            while (System.nanoTime() < deadline) {
-                NObjectElement msg = conn.next(deadline);
-                if (msg == null) break;
-                if (handleServerMessage(conn, msg, rootUri)) continue;
-                String method = msg.getStringValue("method").orNull();
-                if (!"textDocument/publishDiagnostics".equals(method)) continue;
-                NObjectElement params = msg.getObject("params").orNull();
-                if (params == null) continue;
-                String uri = params.getStringValue("uri").orNull();
-                if (uri == null || !sameUri(uri, fileUri)) continue;
-                NElement diags = params.get("diagnostics").orNull();
-                if (diags != null && diags.asArray().isPresent()) {
-                    for (NElement d : diags.asArray().get().children()) {
-                        NObjectElement o = d.asObject().orNull();
-                        if (o != null) diagnostics.add(Diagnostic.parse(o));
-                    }
-                }
-                break;
-            }
-            try {
-                conn.sendRequest(2, "shutdown", NElement.ofNull());
-                awaitResponse(conn, 2, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
-                conn.sendNotification("exit", NElement.ofNull());
-            } catch (Exception ignored) {
-            }
-            return diagnostics;
-        } catch (Exception e) {
-            String err;
-            synchronized (stderr) {
-                err = stderr.toString(StandardCharsets.UTF_8).trim();
-            }
-            String message = e.getMessage() == null ? e.toString() : e.getMessage();
-            if (!err.isBlank()) {
-                if (err.length() > 600) err = err.substring(0, 600) + "…";
-                message += " (stderr: " + err + ")";
-            }
-            throw new IllegalStateException(message, e);
-        } finally {
-            conn.close();
-            process.destroy();
-            try {
-                if (!process.waitFor(1, TimeUnit.SECONDS)) process.destroyForcibly();
-            } catch (InterruptedException e) {
-                process.destroyForcibly();
-                Thread.currentThread().interrupt();
-            }
-            try {
-                errReader.join(500);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
-
-    private static boolean sameUri(String a, String b) {
-        try {
-            String ua = java.net.URLDecoder.decode(a, StandardCharsets.UTF_8);
-            String ub = java.net.URLDecoder.decode(b, StandardCharsets.UTF_8);
-            if (ua.equals(ub)) return true;
-            return Path.of(java.net.URI.create(a)).toAbsolutePath().normalize()
-                    .equals(Path.of(java.net.URI.create(b)).toAbsolutePath().normalize());
-        } catch (Exception e) {
-            return a.equals(b);
-        }
-    }
-
-    private static NObjectElement awaitResponse(LspConnection conn, int id, long deadline) throws Exception {
-        while (System.nanoTime() < deadline) {
-            NObjectElement msg = conn.next(deadline);
-            if (msg == null) break;
-            if (handleServerMessage(conn, msg, null)) continue;
-            String idText = msg.getStringValue("id").orNull();
-            if (idText != null && idText.equals(String.valueOf(id))) return msg;
-        }
-        throw new IllegalStateException("language server did not answer request " + id + " before timeout");
-    }
-
-    /** Answer server→client requests with neutral results so the server can proceed. */
-    private static boolean handleServerMessage(LspConnection conn, NObjectElement msg, String rootUri) throws Exception {
-        String method = msg.getStringValue("method").orNull();
-        NElement id = msg.get("id").orNull();
-        if (method == null || id == null || id.isNull()) return false;
-        Object result = null;
-        if ("workspace/workspaceFolders".equals(method) && rootUri != null) {
-            result = NElement.ofArrayBuilder()
-                    .add(NElement.ofObjectBuilder().set("uri", rootUri).set("name", "workspace").build())
-                    .build();
-        } else if ("workspace/configuration".equals(method)) {
-            int count = 1;
-            NElement params = msg.get("params").orNull();
-            if (params != null) {
-                NObjectElement p = params.asObject().orNull();
-                NElement items = p == null ? null : p.get("items").orNull();
-                if (items != null && items.isAnyArray()) {
-                    count = items.asArray().get().children().size();
-                }
-            }
-            var arr = NElement.ofArrayBuilder();
-            for (int i = 0; i < count; i++) arr.add(NElement.ofNull());
-            result = arr.build();
-        }
-        conn.sendResult(id, result);
-        return true;
     }
 
     private static String languageIdFor(String name) {
@@ -357,7 +261,23 @@ final class LspDiagnostics {
         };
     }
 
-    private record Diagnostic(int line, int character, int severity, String message, String code, String source) {
+    private static String uriOf(Path path) {
+        return path.toAbsolutePath().normalize().toUri().toString();
+    }
+
+    private static boolean sameUri(String a, String b) {
+        try {
+            String ua = java.net.URLDecoder.decode(a, StandardCharsets.UTF_8);
+            String ub = java.net.URLDecoder.decode(b, StandardCharsets.UTF_8);
+            if (ua.equals(ub)) return true;
+            return Path.of(java.net.URI.create(a)).toAbsolutePath().normalize()
+                    .equals(Path.of(java.net.URI.create(b)).toAbsolutePath().normalize());
+        } catch (Exception e) {
+            return a.equals(b);
+        }
+    }
+
+    record Diagnostic(int line, int character, int severity, String message, String code, String source) {
         static Diagnostic parse(NObjectElement o) {
             NElement range = o.get("range").orNull();
             NObjectElement start = null;
@@ -395,7 +315,6 @@ final class LspDiagnostics {
         }
     }
 
-    /** Minimal Content-Length framed JSON-RPC connection. */
     private static final class LspConnection implements AutoCloseable {
         private record Incoming(NObjectElement message, String error) {
         }
@@ -404,7 +323,6 @@ final class LspDiagnostics {
         private final OutputStream out;
         private final LinkedBlockingQueue<Incoming> queue = new LinkedBlockingQueue<>();
         private final Thread reader;
-        private int nextInternalId = 10_000;
 
         LspConnection(InputStream in, OutputStream out) {
             this.in = in;
@@ -437,8 +355,7 @@ final class LspDiagnostics {
                         queue.offer(new Incoming(null, "language server truncated a message"));
                         return;
                     }
-                    String json = new String(bytes, StandardCharsets.UTF_8);
-                    NElement parsed = NElementReader.ofJson().read(json);
+                    NElement parsed = NElementReader.ofJson().read(new String(bytes, StandardCharsets.UTF_8));
                     NObjectElement obj = parsed.asObject().orNull();
                     if (obj != null) queue.offer(new Incoming(obj, null));
                 }
@@ -449,7 +366,6 @@ final class LspDiagnostics {
 
         private static String readLine(InputStream in) throws Exception {
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            int prev = -1;
             while (true) {
                 int b = in.read();
                 if (b < 0) return buf.size() == 0 ? null : buf.toString(StandardCharsets.US_ASCII);
@@ -473,32 +389,22 @@ final class LspDiagnostics {
         }
 
         void sendRequest(int id, String method, NElement params) throws Exception {
-            NObjectElement req = NElement.ofObjectBuilder()
-                    .set("jsonrpc", "2.0")
-                    .set("id", id)
-                    .set("method", method)
-                    .set("params", params == null ? NElement.ofNull() : params)
-                    .build();
-            write(req);
+            write(NElement.ofObjectBuilder()
+                    .set("jsonrpc", "2.0").set("id", id).set("method", method)
+                    .set("params", params == null ? NElement.ofNull() : params).build());
         }
 
         void sendNotification(String method, NElement params) throws Exception {
-            NObjectElement n = NElement.ofObjectBuilder()
-                    .set("jsonrpc", "2.0")
-                    .set("method", method)
-                    .set("params", params == null ? NElement.ofNull() : params)
-                    .build();
-            write(n);
+            write(NElement.ofObjectBuilder()
+                    .set("jsonrpc", "2.0").set("method", method)
+                    .set("params", params == null ? NElement.ofNull() : params).build());
         }
 
         void sendResult(NElement id, Object result) throws Exception {
-            NObjectElement resp = NElement.ofObjectBuilder()
-                    .set("jsonrpc", "2.0")
-                    .set("id", id)
+            write(NElement.ofObjectBuilder()
+                    .set("jsonrpc", "2.0").set("id", id)
                     .set("result", result == null ? NElement.ofNull()
-                            : result instanceof NElement el ? el : NElement.of(result))
-                    .build();
-            write(resp);
+                            : result instanceof NElement el ? el : NElement.of(result)).build());
         }
 
         private void write(NObjectElement message) throws Exception {
@@ -521,6 +427,313 @@ final class LspDiagnostics {
             } catch (Exception ignored) {
             }
             reader.interrupt();
+        }
+    }
+
+    /** One persistent language-server process. */
+    static final class LspSession implements AutoCloseable {
+        private final ServerConfig config;
+        private final String root;
+        private final Process process;
+        private final LspConnection conn;
+        private final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        private final Set<String> opened = new LinkedHashSet<>();
+        private final Map<String, Integer> versions = new LinkedHashMap<>();
+        private final List<DiagnosticEvent> diagnosticEvents = new ArrayList<>();
+        private int nextId = 1;
+        private long nextDiagSeq = 1;
+        private boolean initialized;
+        private boolean closed;
+
+        private LspSession(ServerConfig config, String root, Process process) {
+            this.config = config;
+            this.root = root;
+            this.process = process;
+            this.conn = new LspConnection(process.getInputStream(), process.getOutputStream());
+            Thread.ofVirtual().start(() -> {
+                try (InputStream in = process.getErrorStream()) {
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        synchronized (stderr) {
+                            if (stderr.size() < 16 * 1024) stderr.write(buf, 0, Math.min(n, 16 * 1024 - stderr.size()));
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        static LspSession start(ServerConfig cfg, String root) throws Exception {
+            ProcessBuilder pb = new ProcessBuilder(cfg.command());
+            if (cfg.cwd() != null && Files.isDirectory(cfg.cwd())) pb.directory(cfg.cwd().toFile());
+            pb.redirectErrorStream(false);
+            return new LspSession(cfg, root, pb.start());
+        }
+
+        ServerConfig config() {
+            return config;
+        }
+
+        String rootUri() {
+            return Path.of(root).toAbsolutePath().normalize().toUri().toString();
+        }
+
+        boolean alive() {
+            return !closed && process.isAlive();
+        }
+
+        synchronized void ensureInitialized(ServerConfig cfg, String root, int timeoutSeconds) throws Exception {
+            if (initialized) return;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeoutSeconds));
+            var initParams = NElement.ofObjectBuilder()
+                    .set("processId", NElement.ofNull())
+                    .set("clientInfo", NElement.ofObjectBuilder().set("name", "naru").set("version", "1.2").build())
+                    .set("rootUri", rootUri())
+                    .set("rootPath", root)
+                    .set("workspaceFolders", NElement.ofArrayBuilder()
+                            .add(NElement.ofObjectBuilder().set("uri", rootUri()).set("name", "workspace").build())
+                            .build())
+                    .set("capabilities", NElement.ofObjectBuilder()
+                            .set("textDocument", NElement.ofObjectBuilder()
+                                    .set("synchronization", NElement.ofObjectBuilder().set("didSave", true).build())
+                                    .set("publishDiagnostics", NElement.ofObjectBuilder().build())
+                                    .set("hover", NElement.ofObjectBuilder().set("contentFormat",
+                                            NElement.ofStringArray("markdown", "plaintext")).build())
+                                    .set("definition", NElement.ofObjectBuilder().set("linkSupport", true).build())
+                                    .set("references", NElement.ofObjectBuilder().build())
+                                    .set("completion", NElement.ofObjectBuilder()
+                                            .set("completionItem", NElement.ofObjectBuilder()
+                                                    .set("snippetSupport", false).build()).build())
+                                    .set("codeAction", NElement.ofObjectBuilder()
+                                            .set("codeActionLiteralSupport", NElement.ofObjectBuilder()
+                                                    .set("codeActionKind", NElement.ofObjectBuilder()
+                                                            .set("valueSet", NElement.ofStringArray("quickfix", "refactor", "source")).build())
+                                                    .build())
+                                            .build())
+                                    .build())
+                            .set("workspace", NElement.ofObjectBuilder()
+                                    .set("configuration", true)
+                                    .set("workspaceFolders", true)
+                                    .set("applyEdit", true)
+                                    .build())
+                            .build());
+            if (cfg.initializationOptions() != null) initParams.set("initializationOptions", cfg.initializationOptions());
+            NObjectElement initResponse = sendRequestAndWait("initialize", initParams.build(), deadline);
+            NElement error = initResponse.get("error").orNull();
+            if (error != null && !error.isNull()) {
+                throw new IllegalStateException("initialize error: " + NElementWriter.ofJson().formatPlain(error));
+            }
+            conn.sendNotification("initialized", NElement.ofObjectBuilder().build());
+            initialized = true;
+        }
+
+        synchronized List<Diagnostic> diagnose(Path file, int timeoutSeconds) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeoutSeconds));
+            String path = file.toAbsolutePath().normalize().toString();
+            syncDocument(file, deadline);
+            String uri = uriOf(file);
+            long startSeq = diagnosticEvents.isEmpty() ? 0 : diagnosticEvents.get(diagnosticEvents.size() - 1).seq();
+            // The document sync may already have been processed; also accept an event emitted
+            // during sync if no prior event exists for this URI, so check after sync as well.
+            while (System.nanoTime() < deadline) {
+                NObjectElement msg = conn.next(deadline);
+                if (msg == null) break;
+                if (handleServerMessage(msg, deadline)) continue;
+                NObjectElement found = acceptDiagnostics(msg, uri, startSeq);
+                if (found != null) {
+                    List<Diagnostic> out = new ArrayList<>();
+                    NElement diags = found.get("diagnostics").orNull();
+                    if (diags != null && diags.asArray().isPresent()) {
+                        for (NElement d : diags.asArray().get().children()) {
+                            NObjectElement o = d.asObject().orNull();
+                            if (o != null) out.add(Diagnostic.parse(o));
+                        }
+                    }
+                    return out;
+                }
+            }
+            return List.of();
+        }
+
+        /** Synchronize the file content with the server (didOpen first time, didChange after). */
+        synchronized void syncDocument(Path file, long deadline) throws Exception {
+            String uri = uriOf(file);
+            String text = Files.readString(file.toAbsolutePath().normalize(), StandardCharsets.UTF_8);
+            if (!opened.contains(uri)) {
+                int version = 1;
+                versions.put(uri, version);
+                opened.add(uri);
+                conn.sendNotification("textDocument/didOpen", NElement.ofObjectBuilder()
+                        .set("textDocument", NElement.ofObjectBuilder()
+                                .set("uri", uri)
+                                .set("languageId", config.languageId() != null ? config.languageId()
+                                        : languageIdFor(file.getFileName().toString()))
+                                .set("version", version)
+                                .set("text", text)
+                                .build())
+                        .build());
+            } else {
+                int version = versions.getOrDefault(uri, 1) + 1;
+                versions.put(uri, version);
+                conn.sendNotification("textDocument/didChange", NElement.ofObjectBuilder()
+                        .set("textDocument", NElement.ofObjectBuilder().set("uri", uri).set("version", version).build())
+                        .set("contentChanges", NElement.ofArrayBuilder()
+                                .add(NElement.ofObjectBuilder().set("text", text).build()).build())
+                        .build());
+            }
+        }
+
+        private NObjectElement acceptDiagnostics(NObjectElement msg, String uri, long startSeq) {
+            if (!"textDocument/publishDiagnostics".equals(msg.getStringValue("method").orNull())) return null;
+            NObjectElement params = msg.getObject("params").orNull();
+            if (params == null) return null;
+            String got = params.getStringValue("uri").orNull();
+            if (got == null || !sameUri(got, uri)) return null;
+            return params;
+        }
+
+        private NObjectElement sendRequestAndWait(String method, NElement params, long deadline) throws Exception {
+            int id = nextId++;
+            conn.sendRequest(id, method, params);
+            while (System.nanoTime() < deadline) {
+                NObjectElement msg = conn.next(deadline);
+                if (msg == null) break;
+                if (handleServerMessage(msg, deadline)) continue;
+                String idText = msg.getStringValue("id").orNull();
+                if (idText != null && idText.equals(String.valueOf(id))) return msg;
+                recordNotification(msg);
+            }
+            throw new IllegalStateException("language server did not answer " + method + " before timeout");
+        }
+
+        /** Send one protocol request and return its `result` element (or error payload). */
+        synchronized NElement request(String method, NElement params, int timeoutSeconds) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeoutSeconds));
+            // Drain pending notifications into caches; diagnostics are recorded while waiting.
+            int id = nextId++;
+            conn.sendRequest(id, method, params);
+            while (System.nanoTime() < deadline) {
+                NObjectElement msg = conn.next(deadline);
+                if (msg == null) break;
+                if (handleServerMessage(msg, deadline)) continue;
+                String idText = msg.getStringValue("id").orNull();
+                if (idText != null && idText.equals(String.valueOf(id))) {
+                    NElement error = msg.get("error").orNull();
+                    if (error != null && !error.isNull()) {
+                        throw new IllegalStateException(method + " failed: " + NElementWriter.ofJson().formatPlain(error));
+                    }
+                    return msg.get("result").orNull();
+                }
+                recordNotification(msg);
+            }
+            throw new IllegalStateException("language server did not answer " + method + " before timeout");
+        }
+
+        private void recordNotification(NObjectElement msg) {
+            if ("textDocument/publishDiagnostics".equals(msg.getStringValue("method").orNull())) {
+                NObjectElement params = msg.getObject("params").orNull();
+                if (params != null) {
+                    diagnosticEvents.add(new DiagnosticEvent(nextDiagSeq++, params));
+                    if (diagnosticEvents.size() > 64) diagnosticEvents.remove(0);
+                }
+            }
+        }
+
+        /** Reply to server→client requests so a server waiting on capability replies can proceed. */
+        private boolean handleServerMessage(NObjectElement msg, long deadline) throws Exception {
+            String method = msg.getStringValue("method").orNull();
+            NElement id = msg.get("id").orNull();
+            if (method == null || id == null || id.isNull()) {
+                recordNotification(msg);
+                return false;
+            }
+            Object result = null;
+            if ("workspace/workspaceFolders".equals(method)) {
+                result = NElement.ofArrayBuilder()
+                        .add(NElement.ofObjectBuilder().set("uri", rootUri()).set("name", "workspace").build())
+                        .build();
+            } else if ("workspace/configuration".equals(method)) {
+                int count = 1;
+                NElement params = msg.get("params").orNull();
+                if (params != null) {
+                    NObjectElement p = params.asObject().orNull();
+                    NElement items = p == null ? null : p.get("items").orNull();
+                    if (items != null && items.isAnyArray()) count = items.asArray().get().children().size();
+                }
+                var arr = NElement.ofArrayBuilder();
+                for (int i = 0; i < count; i++) arr.add(NElement.ofNull());
+                result = arr.build();
+            } else if ("workspace/applyEdit".equals(method)) {
+                // Code-action edits are applied explicitly by the lsp_apply_code_action path;
+                // server-initiated edits are declined so a background request cannot write files.
+                result = NElement.ofObjectBuilder().set("applied", false).build();
+            }
+            conn.sendResult(id, result);
+            return true;
+        }
+
+        private record DiagnosticEvent(long seq, NObjectElement params) {
+        }
+
+        synchronized boolean aliveCheck() {
+            return alive();
+        }
+
+        synchronized NElement resultOrNull(String method, NElement params, int timeoutSeconds) throws Exception {
+            try {
+                return request(method, params, timeoutSeconds);
+            } catch (RuntimeException e) {
+                throw e;
+            }
+        }
+
+        synchronized int diagSeq() {
+            return (int) (diagnosticEvents.isEmpty() ? 0 : diagnosticEvents.get(diagnosticEvents.size() - 1).seq());
+        }
+
+        synchronized List<Diagnostic> latestDiagnostics(String uri) {
+            for (int i = diagnosticEvents.size() - 1; i >= 0; i--) {
+                NObjectElement params = diagnosticEvents.get(i).params();
+                if (sameUri(uri, params.getStringValue("uri").orElse(""))) {
+                    List<Diagnostic> out = new ArrayList<>();
+                    NElement diags = params.get("diagnostics").orNull();
+                    if (diags != null && diags.asArray().isPresent()) {
+                        for (NElement d : diags.asArray().get().children()) {
+                            NObjectElement o = d.asObject().orNull();
+                            if (o != null) out.add(Diagnostic.parse(o));
+                        }
+                    }
+                    return out;
+                }
+            }
+            return List.of();
+        }
+
+        @Override
+        public synchronized void close() {
+            if (closed) return;
+            closed = true;
+            try {
+                int id = nextId++;
+                conn.sendRequest(id, "shutdown", NElement.ofNull());
+            } catch (Exception ignored) {
+            }
+            try {
+                conn.sendNotification("exit", NElement.ofNull());
+            } catch (Exception ignored) {
+            }
+            try {
+                conn.close();
+            } catch (Exception ignored) {
+            }
+            process.destroy();
+            try {
+                if (!process.waitFor(1, TimeUnit.SECONDS)) process.destroyForcibly();
+            } catch (InterruptedException e) {
+                process.destroyForcibly();
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }

@@ -133,6 +133,9 @@ public class NaruPlanModeToolGateTest {
             "delegate_to_model", "model_list", "web_search", "web_fetch", "routine_list_lines",
             // read-only browsing: navigate and inspect snapshots; click/type/screenshot carry write
             "browser_navigate", "browser_snapshot", "browser_close",
+            // read-only language-server queries; lsp_apply_code_action carries write
+            "lsp_hover", "lsp_definition", "lsp_references", "lsp_completions",
+            "lsp_code_actions", "lsp_diagnostics",
             // session context maintenance (history-only, undoable, no repo write)
             "context_compact",
             // policy/tag inspection and edits are session/permission state, not repo writes
