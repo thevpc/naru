@@ -5,7 +5,11 @@ import net.thevpc.naru.api.agent.NaruInputRequest;
 import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruPendingInput;
+import net.thevpc.naru.api.agent.NaruReplayItem;
+import net.thevpc.naru.api.agent.NaruRole;
+import net.thevpc.naru.api.agent.NaruSessionHistory;
 import net.thevpc.naru.api.agent.NaruToolCallEvent;
+import net.thevpc.naru.api.agent.NaruTranscriptReplay;
 import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
@@ -14,6 +18,7 @@ import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NObjectElement;
 import net.thevpc.nuts.io.NPath;
 import net.thevpc.nuts.text.NMsg;
+import net.thevpc.nuts.text.NText;
 import net.thevpc.nuts.util.NBlankable;
 
 import java.io.InputStream;
@@ -31,7 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Agent Client Protocol (ACP) adapter over stdio.
  *
  * <p>Implements the ACP JSON-RPC methods used by editor clients: {@code initialize},
- * {@code session/new}, {@code session/prompt} and {@code session/cancel}, streaming the
+ * {@code session/new}, {@code session/load}, {@code session/prompt} and
+ * {@code session/cancel}, streaming the
  * model answer as {@code session/update} / {@code agent_message_chunk} notifications and
  * accepting text plus image prompt content blocks. The adapter is transport-only: all
  * durability, tools and permissions stay in the NARU session engine.
@@ -101,6 +107,7 @@ public final class NaruAcpAdapter {
         switch (method) {
             case "initialize" -> initialize(id, message.getObject("params").orNull());
             case "session/new" -> sessionNew(id, message.getObject("params").orNull());
+            case "session/load" -> sessionLoad(id, message.getObject("params").orNull());
             case "authenticate" -> rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder().build()));
             case "session/prompt" -> {
                 NObjectElement params = message.getObject("params").orNull();
@@ -116,7 +123,7 @@ public final class NaruAcpAdapter {
                 .set("protocolVersion", params == null
                         ? 1 : params.getIntValue("protocolVersion").orElse(1))
                 .set("agentCapabilities", NElement.ofObjectBuilder()
-                        .set("loadSession", false)
+                        .set("loadSession", true)
                         .set("promptCapabilities", NElement.ofObjectBuilder()
                                 .set("image", true)
                                 .set("audio", false)
@@ -153,6 +160,83 @@ public final class NaruAcpAdapter {
         String sessionId = "acp-" + UUID.randomUUID();
         sessions.put(sessionId, new SessionState(sessionId, dir));
         rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder().set("sessionId", sessionId).build()));
+    }
+
+    private void sessionLoad(NElement id, NObjectElement params) {
+        String sessionId = params == null ? null : params.getStringValue("sessionId").orNull();
+        if (NBlankable.isBlank(sessionId)) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "sessionId is required"));
+            return;
+        }
+        List<NaruSessionHistory.TaskMessages> history = NaruSessionHistory.read(workspace, sessionId);
+        boolean known = !history.isEmpty();
+        if (!known) {
+            try {
+                for (var info : workspace.sessionCatalog().list()) {
+                    if (info != null && sessionId.equals(info.getUuid())) {
+                        known = true;
+                        break;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (!known) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "unknown session: " + sessionId));
+            return;
+        }
+        String cwd = params.getStringValue("cwd").orNull();
+        if (NBlankable.isBlank(cwd)) {
+            cwd = workspace.projectDirectory() == null ? System.getProperty("user.dir", ".")
+                    : workspace.projectDirectory().toString();
+        }
+        NPath dir;
+        try {
+            dir = NPath.of(cwd).toAbsolute().normalize();
+        } catch (RuntimeException e) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "invalid cwd: " + e.getMessage()));
+            return;
+        }
+        sessions.put(sessionId, new SessionState(sessionId, dir));
+        for (NaruSessionHistory.TaskMessages task : history) {
+            for (NaruReplayItem item : NaruTranscriptReplay.replay(task.taskId(), task.messages())) {
+                if (item.isToolCall()) {
+                    NaruToolCallEvent tc = item.toolCall();
+                    String status = tc.kind() == NaruToolCallEvent.Kind.RESULT ? "completed"
+                            : tc.kind() == NaruToolCallEvent.Kind.FAILED ? "failed"
+                            : tc.kind() == NaruToolCallEvent.Kind.PARKED ? "pending" : "in_progress";
+                    rpc.write(JsonRpcStdio.notification("session/update", NElement.ofObjectBuilder()
+                            .set("sessionId", sessionId)
+                            .set("update", NElement.ofObjectBuilder()
+                                    .set("sessionUpdate", "tool_call")
+                                    .set("toolCallId", tc.callId() == null ? "tool-" + task.taskId() : tc.callId())
+                                    .set("title", tc.toolName() == null ? "tool" : tc.toolName())
+                                    .set("status", status)
+                                    .build())
+                            .build()));
+                    continue;
+                }
+                if (item.text() == null || item.mode() == NaruLogMode.PROGRESS) continue;
+                String text = NText.of(item.text()).filteredText();
+                if (text.isEmpty()) continue;
+                boolean user = item.message() != null && item.message().getRole() == NaruRole.user;
+                String kind = user ? "user_message_chunk"
+                        : item.mode() == NaruLogMode.MODEL_THINKING ? "agent_thought_chunk"
+                        : "agent_message_chunk";
+                rpc.write(JsonRpcStdio.notification("session/update", NElement.ofObjectBuilder()
+                        .set("sessionId", sessionId)
+                        .set("update", NElement.ofObjectBuilder()
+                                .set("sessionUpdate", kind)
+                                .set("content", NElement.ofObjectBuilder()
+                                        .set("type", "text")
+                                        .set("text", text)
+                                        .build())
+                                .build())
+                        .build()));
+            }
+        }
+        rpc.write(JsonRpcStdio.response(id,
+                NElement.ofObjectBuilder().set("sessionId", sessionId).build()));
     }
 
     private void handlePrompt(NElement id, NObjectElement params) {

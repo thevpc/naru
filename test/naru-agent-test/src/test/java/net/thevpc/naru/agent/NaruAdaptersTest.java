@@ -258,6 +258,89 @@ public class NaruAdaptersTest {
     }
 
     @Test
+    void acpSessionLoadReplaysPersistedHistory() throws Exception {
+        Path dir = Files.createTempDirectory("naru-acp-load-");
+        NaruModelConfig model = rememberingModel("acp-load-" + System.nanoTime());
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        String savedSessionId;
+        PipedInputStream in = new PipedInputStream();
+        PipedOutputStream toAdapter = new PipedOutputStream(in);
+        PipedInputStream fromAdapter = new PipedInputStream();
+        PipedOutputStream adapterOut = new PipedOutputStream(fromAdapter);
+        Thread first = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruAcpAdapter(ws, model, in, adapterOut).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "acp-load-first");
+        first.start();
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(toAdapter, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(fromAdapter, StandardCharsets.UTF_8));
+        try {
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n");
+            writer.flush();
+            assertNotNull(readUntilId(reader, "1", new ArrayList<>()));
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\""
+                    + dir.toString().replace("\\", "\\\\") + "\"}}\n");
+            writer.flush();
+            NObjectElement created = readUntilId(reader, "2", new ArrayList<>());
+            savedSessionId = created.getObject("result").get().getStringValue("sessionId").get();
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\""
+                    + savedSessionId + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"remember alpha\"}]}}\n");
+            writer.flush();
+            NObjectElement done = readUntilId(reader, "3", new ArrayList<>());
+            assertNotNull(done);
+            assertTrue(done.toString().contains("alpha remembered") || done.toString().contains("end_turn"), done.toString());
+        } finally {
+            writer.close();
+            reader.close();
+            first.join(5000);
+        }
+
+        NaruWorkspace ws2 = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        PipedInputStream in2 = new PipedInputStream();
+        PipedOutputStream toAdapter2 = new PipedOutputStream(in2);
+        PipedInputStream fromAdapter2 = new PipedInputStream();
+        PipedOutputStream adapterOut2 = new PipedOutputStream(fromAdapter2);
+        Thread second = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruAcpAdapter(ws2, model, in2, adapterOut2).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "acp-load-second");
+        second.start();
+        BufferedWriter writer2 = new BufferedWriter(new OutputStreamWriter(toAdapter2, StandardCharsets.UTF_8));
+        BufferedReader reader2 = new BufferedReader(new InputStreamReader(fromAdapter2, StandardCharsets.UTF_8));
+        try {
+            writer2.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n");
+            writer2.flush();
+            NObjectElement init = readUntilId(reader2, "1", new ArrayList<>());
+            assertEquals(true, init.getObject("result").get().getObject("agentCapabilities").get()
+                    .getBooleanValue("loadSession").get());
+            writer2.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/load\",\"params\":{\"sessionId\":\""
+                    + savedSessionId + "\",\"cwd\":\"" + dir.toString().replace("\\", "\\\\") + "\"}}\n");
+            writer2.flush();
+            List<NObjectElement> replayed = new ArrayList<>();
+            NObjectElement loaded = readUntilId(reader2, "2", replayed);
+            assertNotNull(loaded, "session/load response");
+            assertEquals(savedSessionId, loaded.getObject("result").get().getStringValue("sessionId").get());
+            String replayText = replayed.toString();
+            assertTrue(replayText.contains("remember alpha"), replayText);
+            assertTrue(replayText.contains("alpha remembered"), replayText);
+            assertTrue(replayText.contains("user_message_chunk"), replayText);
+            assertTrue(replayText.contains("agent_message_chunk"), replayText);
+        } finally {
+            writer2.close();
+            reader2.close();
+            second.join(5000);
+        }
+    }
+
+    @Test
     void acpCancelNotificationCancelsRunningPrompt() throws Exception {
         Path dir = Files.createTempDirectory("naru-acp-cancel-");
         CountDownLatch entered = new CountDownLatch(1);
