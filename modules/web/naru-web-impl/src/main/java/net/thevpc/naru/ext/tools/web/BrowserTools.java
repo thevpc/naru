@@ -191,6 +191,29 @@ public final class BrowserTools {
         }
     }
 
+
+    public static final class EvalTool extends Base {
+        public EvalTool() {
+            super("browser_eval", "Evaluate a JavaScript expression in the current page and return its value (requires the Chromium/CDP backend).",
+                    NaruToolTags.WRITE);
+        }
+
+        @Override
+        public NaruToolDefinition getDefinition(NaruTask task) {
+            return new NaruToolDefinitionFunction(name(), getDescription(task),
+                    NaruToolParameter.string("expression", "JavaScript expression to evaluate in the current page", true).build());
+        }
+
+        @Override
+        public String execute(NaruToolCallContext context) {
+            return run(context, task -> {
+                String expression = context.stringArg("expression").orNull();
+                if (NBlankable.isBlank(expression)) return "Error: expression is required";
+                return BrowserSessions.getOrCreate(task).evaluate(expression);
+            });
+        }
+    }
+
     public static final class CloseTool extends Base {
         public CloseTool() {
             super("browser_close", "Close the session browser and release its resources.");

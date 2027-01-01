@@ -21,6 +21,8 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -105,6 +107,10 @@ final class BrowserSession implements AutoCloseable {
         return backend.screenshot();
     }
 
+    String evaluate(String expression) throws Exception {
+        return backend.evaluate(expression);
+    }
+
     @Override
     public void close() {
         backend.close();
@@ -120,6 +126,11 @@ final class BrowserSession implements AutoCloseable {
         String type(String selector, String text, boolean submit, java.util.function.Function<String, String> urlCheck) throws Exception;
 
         byte[] screenshot() throws Exception;
+
+        default String evaluate(String expression) throws Exception {
+            throw new IllegalStateException("JavaScript evaluation requires the Chromium/Chrome backend "
+                    + "(install chromium or set naru.browser.executable); the DOM fallback has no JavaScript engine");
+        }
 
         @Override
         void close();
@@ -317,10 +328,152 @@ final class BrowserSession implements AutoCloseable {
         }
 
         @Override
-        public byte[] screenshot() {
-            throw new IllegalStateException(
-                    "Screenshots need the Chromium/Chrome backend (install chromium or set naru.browser.executable); "
-                            + "the lightweight DOM backend has no rendering surface");
+        public byte[] screenshot() throws Exception {
+            if (document == null) throw new IllegalStateException("No page loaded. Use browser_navigate first.");
+            // Pure raster rendering (no Graphics2D/Toolkit) so screenshot works in headless
+            // library/web deployments and never requires an X display.
+            BufferedImage image = new BufferedImage(1024, 768, BufferedImage.TYPE_INT_RGB);
+            int[] pixels = ((java.awt.image.DataBufferInt) image.getRaster().getDataBuffer()).getData();
+            java.util.Arrays.fill(pixels, 0xFFFFFF);
+            drawBitmapText(pixels, 1024, 768, document.title() == null ? "" : document.title(),
+                    24, 28, 2, 0x282828);
+            drawBitmapText(pixels, 1024, 768, currentUrl == null ? "" : currentUrl,
+                    24, 58, 2, 0x5A5A5A);
+            String body = document.body() == null ? "" : document.body().text();
+            int y = 96;
+            for (String paragraph : body.split("\\R")) {
+                if (paragraph.isBlank()) {
+                    y += 12;
+                    continue;
+                }
+                for (String line : wrapText(paragraph, 80)) {
+                    if (y > 768 - 24) break;
+                    drawBitmapText(pixels, 1024, 768, line, 24, y, 2, 0x191919);
+                    y += 22;
+                }
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(image, "png", out);
+            return out.toByteArray();
+        }
+
+        private static void drawBitmapText(int[] pixels, int width, int height, String text,
+                                           int x, int y, int scale, int rgb) {
+            if (text == null) return;
+            int cursor = x;
+            for (int i = 0; i < text.length(); i++) {
+                char ch = Character.toUpperCase(text.charAt(i));
+                int[] glyph = BITMAP_FONT.get(ch);
+                if (glyph == null) glyph = BITMAP_FONT.get('?');
+                if (glyph != null && ch != ' ') {
+                    for (int row = 0; row < 7; row++) {
+                        int bits = glyph[row];
+                        for (int col = 0; col < 5; col++) {
+                            if ((bits & (1 << (4 - col))) == 0) continue;
+                            for (int dy = 0; dy < scale; dy++) {
+                                int py = y + row * scale + dy;
+                                if (py < 0 || py >= height) continue;
+                                for (int dx = 0; dx < scale; dx++) {
+                                    int px = cursor + col * scale + dx;
+                                    if (px >= 0 && px < width) pixels[py * width + px] = rgb;
+                                }
+                            }
+                        }
+                    }
+                }
+                cursor += 6 * scale;
+                if (cursor >= width) break;
+            }
+        }
+
+        private static final Map<Character, int[]> BITMAP_FONT = bitmapFont();
+
+        private static Map<Character, int[]> bitmapFont() {
+            Map<Character, int[]> f = new java.util.HashMap<>();
+            f.put(' ', new int[]{0, 0, 0, 0, 0, 0, 0});
+            f.put('A', new int[]{0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11});
+            f.put('B', new int[]{0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E});
+            f.put('C', new int[]{0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E});
+            f.put('D', new int[]{0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C});
+            f.put('E', new int[]{0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F});
+            f.put('F', new int[]{0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10});
+            f.put('G', new int[]{0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E});
+            f.put('H', new int[]{0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11});
+            f.put('I', new int[]{0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E});
+            f.put('J', new int[]{0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C});
+            f.put('K', new int[]{0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11});
+            f.put('L', new int[]{0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F});
+            f.put('M', new int[]{0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11});
+            f.put('N', new int[]{0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11});
+            f.put('O', new int[]{0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E});
+            f.put('P', new int[]{0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10});
+            f.put('Q', new int[]{0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D});
+            f.put('R', new int[]{0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11});
+            f.put('S', new int[]{0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E});
+            f.put('T', new int[]{0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04});
+            f.put('U', new int[]{0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E});
+            f.put('V', new int[]{0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04});
+            f.put('W', new int[]{0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A});
+            f.put('X', new int[]{0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11});
+            f.put('Y', new int[]{0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04});
+            f.put('Z', new int[]{0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F});
+            f.put('0', new int[]{0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E});
+            f.put('1', new int[]{0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E});
+            f.put('2', new int[]{0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F});
+            f.put('3', new int[]{0x0E, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0E});
+            f.put('4', new int[]{0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02});
+            f.put('5', new int[]{0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E});
+            f.put('6', new int[]{0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E});
+            f.put('7', new int[]{0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08});
+            f.put('8', new int[]{0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E});
+            f.put('9', new int[]{0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C});
+            f.put('.', new int[]{0, 0, 0, 0, 0, 0x0C, 0x0C});
+            f.put(',', new int[]{0, 0, 0, 0, 0x0C, 0x04, 0x08});
+            f.put(':', new int[]{0, 0x0C, 0x0C, 0, 0x0C, 0x0C, 0});
+            f.put(';', new int[]{0, 0x0C, 0x0C, 0, 0x0C, 0x04, 0x08});
+            f.put('!', new int[]{0x04, 0x04, 0x04, 0x04, 0x04, 0, 0x04});
+            f.put('?', new int[]{0x0E, 0x11, 0x01, 0x02, 0x04, 0, 0x04});
+            f.put('-', new int[]{0, 0, 0, 0x1F, 0, 0, 0});
+            f.put('_', new int[]{0, 0, 0, 0, 0, 0, 0x1F});
+            f.put('/', new int[]{0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10});
+            f.put('\\', new int[]{0x10, 0x10, 0x08, 0x04, 0x02, 0x01, 0x01});
+            f.put('(', new int[]{0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02});
+            f.put(')', new int[]{0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08});
+            f.put('[', new int[]{0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E});
+            f.put(']', new int[]{0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E});
+            f.put('+', new int[]{0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0});
+            f.put('=', new int[]{0, 0, 0x1F, 0, 0x1F, 0, 0});
+            f.put('<', new int[]{0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02});
+            f.put('>', new int[]{0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08});
+            f.put('\'', new int[]{0x04, 0x04, 0x08, 0, 0, 0, 0});
+            f.put('"', new int[]{0x0A, 0x0A, 0x0A, 0, 0, 0, 0});
+            f.put('@', new int[]{0x0E, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0E});
+            f.put('#', new int[]{0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0});
+            f.put('%', new int[]{0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03});
+            f.put('&', new int[]{0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D});
+            f.put('*', new int[]{0, 0x04, 0x15, 0x0E, 0x15, 0x04, 0});
+            f.put('|', new int[]{0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04});
+            f.put('$', new int[]{0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04});
+            f.put('^', new int[]{0x04, 0x0A, 0x11, 0, 0, 0, 0});
+            f.put('{', new int[]{0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02});
+            f.put('}', new int[]{0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08});
+            return f;
+        }
+
+        private static List<String> wrapText(String text, int maxChars) {
+            List<String> lines = new ArrayList<>();
+            if (text == null) return lines;
+            for (String raw : text.split("\\R")) {
+                String remaining = raw.trim();
+                while (remaining.length() > maxChars) {
+                    int cut = remaining.lastIndexOf(' ', maxChars);
+                    if (cut <= 0) cut = maxChars;
+                    lines.add(remaining.substring(0, cut));
+                    remaining = remaining.substring(cut).trim();
+                }
+                lines.add(remaining);
+            }
+            return lines;
         }
 
         private void requirePage() {
@@ -898,6 +1051,13 @@ final class BrowserSession implements AutoCloseable {
             String base64 = result == null ? null : result.getStringValue("data").orNull();
             if (NBlankable.isBlank(base64)) throw new IllegalStateException("browser returned no screenshot data");
             return java.util.Base64.getDecoder().decode(base64);
+        }
+
+        @Override
+        public String evaluate(String expression) {
+            if (expression == null) return "undefined";
+            String value = evalString(expression);
+            return value == null ? "undefined" : value;
         }
 
         @Override

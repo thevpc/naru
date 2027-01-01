@@ -46,6 +46,7 @@ public class NaruWebToolsetProvider implements NaruToolsetProvider {
                 new BrowserTools.ClickTool(),
                 new BrowserTools.TypeTool(),
                 new BrowserTools.ScreenshotTool(),
+                new BrowserTools.EvalTool(),
                 new BrowserTools.CloseTool()
         );
     }

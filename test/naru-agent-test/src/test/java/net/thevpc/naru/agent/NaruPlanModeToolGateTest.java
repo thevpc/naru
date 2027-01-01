@@ -131,7 +131,7 @@ public class NaruPlanModeToolGateTest {
             "memory_add", "memory_search",
             // read-only research / navigation
             "delegate_to_model", "model_list", "web_search", "web_fetch", "routine_list_lines",
-            // read-only browsing: navigate and inspect snapshots; click/type/screenshot carry write
+            // read-only browsing: navigate and inspect snapshots; click/type/screenshot/eval carry write
             "browser_navigate", "browser_snapshot", "browser_close",
             // read-only language-server queries; lsp_apply_code_action carries write
             "lsp_hover", "lsp_definition", "lsp_references", "lsp_completions",

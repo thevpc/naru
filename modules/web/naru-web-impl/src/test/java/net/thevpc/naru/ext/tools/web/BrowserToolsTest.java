@@ -130,6 +130,12 @@ class BrowserToolsTest {
                     "selector", "input[name=\"q\"]", "text", "hello world", "submit", true)));
             assertTrue(submitted.contains("Echo hello world"), submitted);
             assertTrue(requests.get() >= 4, "requests: " + requests.get());
+            String shot = new BrowserTools.ScreenshotTool().execute(new Context(t, Map.of("path", "dom.png")));
+            assertTrue(shot.contains("Saved screenshot"), shot);
+            byte[] png = Files.readAllBytes(t.resolve("dom.png").toFile().get().toPath());
+            assertTrue(png.length > 100, "DOM fallback screenshot is a real PNG");
+            assertEquals((byte) 0x89, png[0]);
+            assertEquals((byte) 'P', png[1]);
             assertEquals("Browser closed.", new BrowserTools.CloseTool().execute(new Context(t, Map.of())));
         } finally {
             server.stop(0);
@@ -195,6 +201,8 @@ class BrowserToolsTest {
             t.setTaskEnv("naru.browser.backend", NElement.of("cdp"));
             String home = new BrowserTools.NavigateTool().execute(new Context(t, Map.of("url", base + "/")));
             assertTrue(home.contains("Home"), home);
+            String evaluated = new BrowserTools.EvalTool().execute(new Context(t, Map.of("expression", "document.title")));
+            assertTrue(evaluated.contains("Home"), evaluated);
             String second = new BrowserTools.ClickTool().execute(new Context(t, Map.of("text", "Second")));
             assertTrue(second.contains("Second Page"), second);
             new BrowserTools.NavigateTool().execute(new Context(t, Map.of("url", base + "/")));
