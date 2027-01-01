@@ -95,6 +95,11 @@ public class NaruAdaptersTest {
             assertTrue(response.headers().firstValue("Access-Control-Allow-Origin").orElse("").equals("*"));
             assertTrue(response.body().contains("id=\"prompt\""), response.body());
             assertTrue(response.body().contains("/sessions/"), response.body());
+            assertTrue(response.body().contains("stream=true"), "web client uses SSE streaming");
+            assertTrue(response.body().contains("id=\"files\""), "web client accepts image attachments");
+            assertTrue(response.body().contains("id=\"pending\""), "web client renders pending input questions");
+            assertTrue(response.body().contains("id=\"cancel\""), "web client exposes turn cancellation");
+            assertTrue(response.body().contains("/cancel"), "web client calls the cancel endpoint");
             assertTrue(NaruWebAdapter.serves("GET", "/web"), "web route serves the page");
             assertFalse(NaruWebAdapter.serves("POST", "/web"), "only GET is served");
 

@@ -3,7 +3,9 @@ package net.thevpc.naru.api.server;
 /**
  * The built-in Web client served by {@link NaruHttpTurnServer}. It is deliberately a
  * single dependency-free HTML page: open the server root, paste the bearer token, pick a
- * session and chat. All API calls still go through the authenticated HTTP endpoints.
+ * session and chat. Responses stream over SSE, images can be attached, pending input
+ * questions can be answered one by one, approvals can be decided and an active turn can
+ * be cancelled. All API calls still go through the authenticated HTTP endpoints.
  */
 public final class NaruWebAdapter {
 
@@ -29,45 +31,72 @@ public final class NaruWebAdapter {
                   body { margin: 0; background: #141518; color: #e9e9ec; display: flex; flex-direction: column; height: 100vh; }
                   header { padding: 12px 16px; border-bottom: 1px solid #2c2e33; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
                   header strong { margin-right: auto; letter-spacing: .04em; }
-                  input, button, textarea { font: inherit; border-radius: 6px; border: 1px solid #3a3d45; background: #1d1f24; color: #e9e9ec; padding: 7px 9px; }
+                  input, button, textarea, select { font: inherit; border-radius: 6px; border: 1px solid #3a3d45; background: #1d1f24; color: #e9e9ec; padding: 7px 9px; }
                   button { cursor: pointer; background: #2b3445; }
                   button:hover { background: #36435a; }
+                  button:disabled { opacity: .55; cursor: default; }
                   main { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
                   #log { display: flex; flex-direction: column; gap: 10px; }
-                  #approvals { display: flex; flex-direction: column; gap: 6px; }
-                  #approvals[hidden] { display: none; }
-                  .approval { border: 1px solid #5a4a2a; background: #221d12; border-radius: 8px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-                  .approval span { flex: 1; min-width: 240px; }
+                  #approvals, #pending { display: flex; flex-direction: column; gap: 6px; }
+                  #approvals[hidden], #pending[hidden] { display: none; }
+                  .approval, .pending-item { border: 1px solid #5a4a2a; background: #221d12; border-radius: 8px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+                  .pending-item { border-color: #34495e; background: #151d26; }
+                  .approval span, .pending-item span { flex: 1; min-width: 240px; white-space: pre-wrap; }
                   .msg { max-width: 820px; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; line-height: 1.45; }
                   .user { align-self: flex-end; background: #2b3445; }
                   .agent { align-self: flex-start; background: #1d1f24; border: 1px solid #2c2e33; }
                   .error { color: #ff9c9c; }
-                  footer { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid #2c2e33; }
-                  footer textarea { flex: 1; resize: vertical; min-height: 44px; max-height: 180px; }
+                  footer { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid #2c2e33; }
+                  footer textarea { resize: vertical; min-height: 44px; max-height: 180px; width: 100%; box-sizing: border-box; }
+                  .composer-row { display: flex; gap: 8px; align-items: center; }
+                  .composer-row textarea { flex: 1; }
+                  .attach-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: #9da1aa; }
+                  .chip { display: inline-flex; gap: 4px; align-items: center; border: 1px solid #3a3d45; border-radius: 12px; padding: 2px 6px 2px 9px; color: #d7d9df; }
+                  .chip button { padding: 0 5px; border: 0; background: transparent; }
                   label { font-size: 12px; color: #9da1aa; }
+                  .section-head { font-size: 12px; color: #9da1aa; letter-spacing: .04em; text-transform: uppercase; }
                 </style>
                 </head>
                 <body>
                 <header>
                   <strong>NARU</strong>
                   <label>Token <input id="token" type="password" placeholder="bearer token" size="22"></label>
-                  <label>Session <input id="session" placeholder="session id" size="16"></label>
+                  <label>Session <input id="session" list="sessionOptions" placeholder="session id" size="16"></label>
+                  <datalist id="sessionOptions"></datalist>
                   <button id="connect">Connect</button>
+                  <button id="newSession">New</button>
                   <button id="approvalsBtn">Approvals</button>
                 </header>
                 <main>
+                  <section id="pending" hidden>
+                    <div class="section-head">Pending questions</div>
+                    <div id="pendingList"></div>
+                  </section>
                   <section id="approvals" hidden></section>
                   <div id="log"></div>
                 </main>
                 <footer>
-                  <textarea id="prompt" placeholder="Ask NARU… (Enter to send, Shift+Enter for newline)"></textarea>
-                  <button id="send">Send</button>
+                  <div class="attach-row">
+                    <label>Images <input id="files" type="file" accept="image/*" multiple></label>
+                    <span id="filesInfo"></span>
+                  </div>
+                  <div class="composer-row">
+                    <textarea id="prompt" placeholder="Ask NARU… (Enter to send, Shift+Enter for newline)"></textarea>
+                    <button id="send">Send</button>
+                    <button id="cancel">Cancel</button>
+                  </div>
                 </footer>
                 <script>
                 const $ = id => document.getElementById(id);
                 const log = $('log');
                 const approvals = $('approvals');
-                const state = { token: localStorage.getItem('naru.token') || '', session: localStorage.getItem('naru.session') || '', pending: [] };
+                const pendingSection = $('pending');
+                const pendingList = $('pendingList');
+                const state = {
+                  token: localStorage.getItem('naru.token') || '',
+                  session: localStorage.getItem('naru.session') || '',
+                  pending: [], answerRequestId: null, images: [], sending: false
+                };
                 $('token').value = state.token;
                 $('session').value = state.session;
                 function add(cls, text) {
@@ -88,12 +117,98 @@ public final class NaruWebAdapter {
                   if (!res.ok) throw new Error((data && data.error) || text || ('HTTP ' + res.status));
                   return data;
                 }
+                function renderImages() {
+                  const info = $('filesInfo');
+                  info.replaceChildren();
+                  state.images.forEach((img, idx) => {
+                    const chip = document.createElement('span');
+                    chip.className = 'chip';
+                    chip.appendChild(document.createTextNode(img.name + ' '));
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.textContent = '×';
+                    remove.title = 'Remove image';
+                    remove.onclick = () => { state.images.splice(idx, 1); renderImages(); };
+                    chip.appendChild(remove);
+                    info.appendChild(chip);
+                  });
+                }
+                $('files').onchange = async (event) => {
+                  const chosen = Array.from(event.target.files || []);
+                  for (const file of chosen) {
+                    if (state.images.length >= 4) { add('agent error', 'At most 4 images can be attached.'); break; }
+                    if (file.size > 10 * 1024 * 1024) { add('agent error', 'Image too large: ' + file.name); continue; }
+                    const dataUrl = await new Promise((resolve, reject) => {
+                      const reader = new FileReader();
+                      reader.onload = () => resolve(reader.result);
+                      reader.onerror = () => reject(reader.error);
+                      reader.readAsDataURL(file);
+                    });
+                    const text = String(dataUrl);
+                    const comma = text.indexOf(',');
+                    state.images.push({ name: file.name, base64: comma >= 0 ? text.slice(comma + 1) : text });
+                  }
+                  event.target.value = '';
+                  renderImages();
+                };
+                function renderPending() {
+                  pendingList.replaceChildren();
+                  pendingSection.hidden = state.pending.length === 0;
+                  if (state.pending.length > 0 && !state.pending.some(p => p.requestId === state.answerRequestId)) {
+                    state.answerRequestId = state.pending.length === 1 ? state.pending[0].requestId : null;
+                  }
+                  for (const p of state.pending) {
+                    const row = document.createElement('div');
+                    row.className = 'pending-item';
+                    const text = document.createElement('span');
+                    text.textContent = p.prompt || 'The agent is waiting for input.';
+                    row.appendChild(text);
+                    const choose = document.createElement('button');
+                    choose.type = 'button';
+                    choose.textContent = state.answerRequestId === p.requestId ? 'Answering' : 'Answer';
+                    choose.onclick = () => { state.answerRequestId = p.requestId; renderPending(); };
+                    row.appendChild(choose);
+                    pendingList.appendChild(row);
+                  }
+                }
+                async function refreshPending() {
+                  if (!state.session || !state.token) { state.pending = []; renderPending(); return; }
+                  try {
+                    const listing = await api('/sessions/' + encodeURIComponent(state.session) + '/inputs');
+                    state.pending = (listing && listing.pendingInputs) || [];
+                    renderPending();
+                  } catch (e) { state.pending = []; renderPending(); }
+                }
+                async function refreshSessions() {
+                  const listing = await api('/sessions');
+                  const sessions = (listing && listing.sessions) || [];
+                  $('sessionOptions').replaceChildren();
+                  for (const s of sessions) {
+                    const option = document.createElement('option');
+                    option.value = s.id;
+                    option.label = s.name ? (s.name + ' (' + s.id + ')') : s.id;
+                    $('sessionOptions').appendChild(option);
+                  }
+                  return sessions;
+                }
+                $('newSession').onclick = async () => {
+                  state.token = $('token').value.trim();
+                  localStorage.setItem('naru.token', state.token);
+                  try {
+                    const created = await api('/sessions', { method: 'POST', body: JSON.stringify({ id: 'web-' + Date.now() }) });
+                    state.session = created.id;
+                    $('session').value = state.session;
+                    localStorage.setItem('naru.session', state.session);
+                    state.pending = []; state.answerRequestId = null; renderPending();
+                    add('agent', 'Created session: ' + state.session);
+                    refreshSessions().catch(() => {});
+                  } catch (e) { add('agent error', 'Create failed: ' + e.message); }
+                };
                 $('connect').onclick = async () => {
                   state.token = $('token').value.trim();
                   localStorage.setItem('naru.token', state.token);
                   try {
-                    const listing = await api('/sessions');
-                    const sessions = (listing && listing.sessions) || [];
+                    const sessions = await refreshSessions();
                     if (!state.session && sessions.length) state.session = sessions[0].id;
                     if (!state.session) {
                       const created = await api('/sessions', { method: 'POST', body: JSON.stringify({ id: 'web-' + Date.now() }) });
@@ -102,6 +217,7 @@ public final class NaruWebAdapter {
                     $('session').value = state.session;
                     localStorage.setItem('naru.session', state.session);
                     add('agent', 'Connected. Session: ' + state.session);
+                    refreshPending();
                     refreshApprovals();
                   } catch (e) { add('agent error', 'Connection failed: ' + e.message); }
                 };
@@ -141,14 +257,78 @@ public final class NaruWebAdapter {
                 }
                 $('approvalsBtn').onclick = refreshApprovals;
                 function applyResult(result) {
-                  state.pending = (result && result.pendingInputs) || [];
-                  for (const p of state.pending) add('agent', '❓ ' + (p.prompt || 'The agent is waiting for input.'));
-                  if (result && result.session) { state.session = result.session; $('session').value = state.session; }
+                  if (result && result.session) {
+                    state.session = result.session;
+                    $('session').value = state.session;
+                    localStorage.setItem('naru.session', state.session);
+                  }
+                  if (result && Array.isArray(result.pendingInputs)) {
+                    state.pending = result.pendingInputs;
+                    renderPending();
+                  } else {
+                    refreshPending();
+                  }
                   refreshApprovals();
                 }
+                async function postStream(url, body, onChunk) {
+                  const res = await fetch(url + (url.includes('?') ? '&' : '?') + 'stream=true', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'Accept': 'text/event-stream',
+                      Authorization: 'Bearer ' + state.token
+                    },
+                    body: JSON.stringify(body)
+                  });
+                  if (!res.ok) {
+                    const text = await res.text();
+                    let msg = text;
+                    try { msg = JSON.parse(text).error || text; } catch (e) {}
+                    throw new Error(msg || ('HTTP ' + res.status));
+                  }
+                  const contentType = res.headers.get('content-type') || '';
+                  if (!contentType.includes('text/event-stream') || !res.body) {
+                    return await res.json();
+                  }
+                  const reader = res.body.getReader();
+                  const decoder = new TextDecoder();
+                  let buffer = '';
+                  let result = null;
+                  function processFrame(frame) {
+                    let event = 'message';
+                    let data = '';
+                    for (const line of frame.split('\\n')) {
+                      if (line.startsWith('event:')) event = line.slice(6).trim();
+                      else if (line.startsWith('data:')) data += line.slice(5).trim();
+                    }
+                    if (!data) return;
+                    if (event === 'chunk') {
+                      let text = data;
+                      try { const parsed = JSON.parse(data); if (typeof parsed === 'string') text = parsed; } catch (e) {}
+                      onChunk(text);
+                    } else if (event === 'result') {
+                      try { result = JSON.parse(data); } catch (e) {}
+                    }
+                  }
+                  while (true) {
+                    const { value, done } = await reader.read();
+                    if (value) buffer += decoder.decode(value, { stream: true });
+                    let idx;
+                    while ((idx = buffer.indexOf('\\n\\n')) >= 0) {
+                      const frame = buffer.slice(0, idx);
+                      buffer = buffer.slice(idx + 2);
+                      processFrame(frame);
+                    }
+                    if (done) break;
+                  }
+                  if (buffer.trim()) processFrame(buffer);
+                  return result;
+                }
                 async function send() {
-                  const prompt = $('prompt').value.trim();
-                  if (!prompt) return;
+                  const text = $('prompt').value.trim();
+                  const images = state.images.map(img => img.base64);
+                  if (!text && images.length === 0) return;
+                  if (state.sending) { add('agent error', 'A turn is already running in this browser tab.'); return; }
                   state.token = $('token').value.trim();
                   state.session = $('session').value.trim() || state.session;
                   if (!state.session) {
@@ -160,25 +340,59 @@ public final class NaruWebAdapter {
                   }
                   localStorage.setItem('naru.token', state.token);
                   localStorage.setItem('naru.session', state.session);
+                  let activePending = null;
+                  if (state.pending.length > 0) {
+                    activePending = state.answerRequestId || (state.pending.length === 1 ? state.pending[0].requestId : null);
+                    if (!activePending) { add('agent error', 'Choose which pending question to answer.'); return; }
+                  }
                   $('prompt').value = '';
-                  add('user', prompt);
-                  const pending = add('agent', '…');
+                  const sentImages = state.images.slice();
+                  state.images = [];
+                  renderImages();
+                  add('user', text || ('[' + sentImages.length + ' image(s)]'));
+                  const bubble = add('agent', '…');
+                  state.sending = true;
                   try {
-                    const answer = state.pending.length > 0;
-                    const url = '/sessions/' + encodeURIComponent(state.session) + (answer ? '/inputs' : '/turns');
-                    const body = answer
-                      ? { requestId: state.pending[0].requestId, text: prompt }
-                      : { text: prompt };
-                    const result = await api(url, { method: 'POST', body: JSON.stringify(body) });
-                    pending.textContent = (result && result.answer) || (result && result.status === 'AWAITING_INPUT' ? '' : '(no answer)');
-                    if (!pending.textContent) pending.remove();
-                    applyResult(result);
+                    const answering = state.pending.length > 0;
+                    const url = '/sessions/' + encodeURIComponent(state.session) + (answering ? '/inputs' : '/turns');
+                    const body = answering
+                      ? { requestId: activePending, text: text, images }
+                      : { text: text, images };
+                    let firstChunk = true;
+                    const result = await postStream(url, body, chunk => {
+                      if (firstChunk) { bubble.textContent = ''; firstChunk = false; }
+                      bubble.textContent += chunk;
+                      log.scrollTop = log.scrollHeight;
+                    });
+                    if (firstChunk) bubble.textContent = '';
+                    if (result) {
+                      if (!bubble.textContent) {
+                        if (result.status === 'INTERRUPTED') bubble.textContent = '(cancelled)';
+                        else if (result.status !== 'AWAITING_INPUT') bubble.textContent = result.answer || '';
+                      }
+                      if (!bubble.textContent) bubble.remove();
+                      applyResult(result);
+                    } else {
+                      bubble.remove();
+                    }
                   } catch (e) {
-                    pending.textContent = 'Error: ' + e.message;
-                    pending.classList.add('error');
+                    bubble.textContent = 'Error: ' + e.message;
+                    bubble.classList.add('error');
+                  } finally {
+                    state.sending = false;
                   }
                 }
+                async function cancelTurn() {
+                  state.token = $('token').value.trim();
+                  state.session = $('session').value.trim() || state.session;
+                  if (!state.session) return;
+                  try {
+                    const result = await api('/sessions/' + encodeURIComponent(state.session) + '/cancel', { method: 'POST', body: '{}' });
+                    add('agent', result && result.cancelled ? 'Cancellation requested.' : 'No active turn to cancel.');
+                  } catch (e) { add('agent error', 'Cancel failed: ' + e.message); }
+                }
                 $('send').onclick = send;
+                $('cancel').onclick = cancelTurn;
                 $('prompt').addEventListener('keydown', e => {
                   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
                 });
