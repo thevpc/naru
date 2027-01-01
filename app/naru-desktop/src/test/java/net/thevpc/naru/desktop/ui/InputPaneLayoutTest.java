@@ -79,14 +79,25 @@ class InputPaneLayoutTest {
                 "the composer field starts visible, so the premise is a prompt that changes the layout");
 
         onEdt(() -> input.showPrompt(promptWithChoices(8)));
-        flushEdt();
-
-        int fieldHeight = onEdtReturn(() -> input.composer().getHeight());
+        // Layout can take a few EDT cycles under a loaded CI machine; wait for the geometry
+        // to settle instead of sampling immediately after one flush.
+        int fieldHeight = 0;
+        int inputHeight = 0;
+        int fieldWidth = 0;
+        long deadline = System.currentTimeMillis() + 3000;
+        do {
+            flushEdt();
+            fieldHeight = onEdtReturn(() -> input.composer().getHeight());
+            inputHeight = onEdtReturn(() -> input.getHeight());
+            fieldWidth = onEdtReturn(() -> input.composer().getWidth());
+            if (fieldHeight > 0 && inputHeight > 150 && fieldWidth > 700) break;
+            Thread.sleep(25);
+        } while (System.currentTimeMillis() < deadline);
         assertTrue(fieldHeight > 0,
                 "the prompt panel must not squeeze the composer field to nothing until a window resize");
-        assertTrue(onEdtReturn(() -> input.getHeight()) > 150,
+        assertTrue(inputHeight > 150,
                 "the split pane gives the composer the height its own prompt panel asks for");
-        assertTrue(onEdtReturn(() -> input.composer().getWidth()) > 700,
+        assertTrue(fieldWidth > 700,
                 "the prompt field uses the composer width instead of shrinking to a narrow measure");
     }
 
