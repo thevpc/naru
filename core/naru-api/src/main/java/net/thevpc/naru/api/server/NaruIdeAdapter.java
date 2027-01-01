@@ -1,10 +1,14 @@
 package net.thevpc.naru.api.server;
 
+import net.thevpc.naru.api.access.NaruApprovalBroker;
+import net.thevpc.naru.api.access.NaruApprovalTicket;
 import net.thevpc.naru.api.agent.NaruInput;
 import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
+import net.thevpc.naru.api.agent.NaruPendingInput;
 import net.thevpc.naru.api.agent.NaruReplayItem;
 import net.thevpc.naru.api.agent.NaruRole;
+import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruSessionHistory;
 import net.thevpc.naru.api.agent.NaruToolCallEvent;
 import net.thevpc.naru.api.agent.NaruTranscriptReplay;
@@ -42,7 +46,8 @@ import java.util.concurrent.TimeoutException;
  * {@code session/prompt}) with optional editor {@code context} ({@code file},
  * {@code languageId}, {@code selection}, {@code selectionText}, {@code content}) and
  * base64 {@code images}, {@code session/cancel}, {@code session/list},
- * {@code session/load}, {@code session/history}, and {@code ping}. Chats run on worker
+ * {@code session/load}, {@code session/history}, {@code session/inputs},
+ * {@code session/approvals}, {@code session/approval/decide}, and {@code ping}. Chats run on worker
  * threads so cancellation notifications are read while a turn is still executing.
  */
 public final class NaruIdeAdapter {
@@ -118,6 +123,8 @@ public final class NaruIdeAdapter {
                                 .set("history", true)
                                 .set("load", true)
                                 .set("savedSessions", true)
+                                .set("inputs", true)
+                                .set("approvals", true)
                                 .build())
                         .build()));
                 case "ping" -> rpc.write(JsonRpcStdio.response(id,
@@ -219,6 +226,51 @@ public final class NaruIdeAdapter {
                             .set("items", items.build())
                             .build()));
                 }
+                case "session/inputs" -> {
+                    String sessionId = params == null ? null : params.getStringValue("sessionId").orNull();
+                    if (NBlankable.isBlank(sessionId)) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "sessionId is required"));
+                        return;
+                    }
+                    if (!sessionExists(sessionId)) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "unknown session: " + sessionId));
+                        return;
+                    }
+                    NaruSession live = openSession(sessionId);
+                    var arr = NElement.ofArrayBuilder();
+                    for (NaruPendingInput p : NaruServerSupport.userFacingPendingInputs(live.pendingInputs())) {
+                        arr.add(NaruServerSupport.pendingInputElement(p));
+                    }
+                    rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                            .set("sessionId", sessionId)
+                            .set("pendingInputs", arr.build())
+                            .build()));
+                }
+                case "session/approvals" -> {
+                    String sessionId = params == null ? null : params.getStringValue("sessionId").orNull();
+                    if (NBlankable.isBlank(sessionId)) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "sessionId is required"));
+                        return;
+                    }
+                    if (!sessionExists(sessionId)) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "unknown session: " + sessionId));
+                        return;
+                    }
+                    NaruSession live = openSession(sessionId);
+                    NaruApprovalBroker broker = NaruApprovalBroker.of(live);
+                    var tickets = NElement.ofArrayBuilder();
+                    if (broker != null) {
+                        for (NaruApprovalTicket ticket : broker.tickets()) {
+                            if (ticket != null) tickets.add(ticket.toElement());
+                        }
+                    }
+                    rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                            .set("sessionId", sessionId)
+                            .set("available", broker != null)
+                            .set("tickets", tickets.build())
+                            .build()));
+                }
+                case "session/approval/decide" -> decideApproval(id, params);
                 case "chat", "session/prompt" -> {
                     if (params == null) {
                         rpc.write(JsonRpcStdio.error(id, -32602, "params are required"));
@@ -248,6 +300,65 @@ public final class NaruIdeAdapter {
                 rpc.write(JsonRpcStdio.error(id, -32603,
                         e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
             }
+        }
+    }
+
+    private NaruSession openSession(String sessionId) {
+        String cwdText = sessions.get(sessionId);
+        NPath cwd = null;
+        if (!NBlankable.isBlank(cwdText)) {
+            try {
+                cwd = NPath.of(cwdText).toAbsolute().normalize();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return NaruServerSupport.openSession(workspace, model, sessionId, cwd);
+    }
+
+    private void decideApproval(NElement id, NObjectElement params) {
+        String sessionId = params == null ? null : params.getStringValue("sessionId").orNull();
+        if (NBlankable.isBlank(sessionId)) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "sessionId is required"));
+            return;
+        }
+        if (!sessionExists(sessionId)) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "unknown session: " + sessionId));
+            return;
+        }
+        String ticketId = firstNonBlank(params.getStringValue("ticket").orNull(),
+                params.getStringValue("ticketId").orNull(),
+                params.getStringValue("id").orNull());
+        if (NBlankable.isBlank(ticketId)) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "ticket is required"));
+            return;
+        }
+        Boolean approve = params.getBooleanValue("approve").orNull();
+        if (approve == null) {
+            String decision = params.getStringValue("decision").orNull();
+            if (decision != null) {
+                approve = "approve".equalsIgnoreCase(decision.trim())
+                        || "allow".equalsIgnoreCase(decision.trim());
+            }
+        }
+        if (approve == null) {
+            rpc.write(JsonRpcStdio.error(id, -32602, "approve (true/false) is required"));
+            return;
+        }
+        boolean always = Boolean.TRUE.equals(params.getBooleanValue("always").orNull());
+        NaruSession live = openSession(sessionId);
+        NaruApprovalBroker broker = NaruApprovalBroker.of(live);
+        if (broker == null) {
+            rpc.write(JsonRpcStdio.error(id, -32000, "approvals extension is not installed"));
+            return;
+        }
+        try {
+            NaruApprovalTicket updated = broker.decide(ticketId.trim(), approve, always);
+            rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                    .set("sessionId", sessionId)
+                    .set("ticket", updated.toElement())
+                    .build()));
+        } catch (IllegalArgumentException e) {
+            rpc.write(JsonRpcStdio.error(id, -32602, e.getMessage()));
         }
     }
 

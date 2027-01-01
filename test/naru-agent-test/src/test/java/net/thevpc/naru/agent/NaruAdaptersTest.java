@@ -1,5 +1,11 @@
 package net.thevpc.naru.agent;
 
+import net.thevpc.naru.api.access.NaruAccessEffect;
+import net.thevpc.naru.api.access.NaruAction;
+import net.thevpc.naru.api.access.NaruPermissionRule;
+import net.thevpc.naru.api.access.NaruPermissionStore;
+import net.thevpc.naru.api.access.NaruResourceType;
+import net.thevpc.naru.api.agent.NaruSession;
 import net.thevpc.naru.api.agent.NaruSessionHistory;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.model.NaruModelConfig;
@@ -11,6 +17,7 @@ import net.thevpc.naru.api.server.NaruHttpTurnServer;
 import net.thevpc.naru.api.server.NaruIdeAdapter;
 import net.thevpc.naru.api.server.NaruWebAdapter;
 import net.thevpc.naru.api.server.NaruOAuthCallbacks;
+import net.thevpc.naru.impl.interaction.NaruStreamInteraction;
 import net.thevpc.nuts.Nuts;
 import net.thevpc.nuts.elem.NElement;
 import net.thevpc.nuts.elem.NElementReader;
@@ -35,6 +42,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -656,6 +664,125 @@ public class NaruAdaptersTest {
             writer2.close();
             reader2.close();
             second.join(5000);
+        }
+    }
+
+    @Test
+    void ideAdapterListsDecidesApprovalsAndQueriesPendingInputs() throws Exception {
+        Path dir = Files.createTempDirectory("naru-ide-approvals-");
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        NaruSession seed = ws.newSession()
+                .sessionDir(NPath.of(dir))
+                .interaction(new NaruStreamInteraction(o -> { }))
+                .build();
+        NaruPermissionStore permissionStore = NaruPermissionStore.of(seed);
+        assertNotNull(permissionStore);
+        NaruPermissionRule ask = new NaruPermissionRule()
+                .id("ide-ask-write")
+                .resourceType(NaruResourceType.TOOL)
+                .patterns("file_write")
+                .actions(NaruAction.CALL)
+                .effect(NaruAccessEffect.ASK);
+        assertEquals(null, permissionStore.writeProjectRules(List.of(ask), NaruAccessEffect.ALLOW));
+
+        String providerName = "ide-approval-" + System.nanoTime();
+        NaruScriptedModelProvider provider = new NaruScriptedModelProvider(providerName)
+                .callTool("write approved", "file_write",
+                        Map.of("path", NElement.of("ide-approved.txt"),
+                                "content", NElement.of("ok\n")),
+                        result -> "done: " + result)
+                .callTool("ask ide", "ask_user",
+                        Map.of("question", NElement.of("What now?")),
+                        result -> "answer: " + result);
+        NExtensions.of().registerInstance(NaruModelProvider.class, provider);
+        NaruModelConfig model = new NaruModelConfig(
+                NaruModelKey.of(providerName + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
+
+        java.nio.channels.Pipe toServerPipe = java.nio.channels.Pipe.open();
+        java.io.InputStream in = java.nio.channels.Channels.newInputStream(toServerPipe.source());
+        java.io.OutputStream toAdapter = java.nio.channels.Channels.newOutputStream(toServerPipe.sink());
+        java.nio.channels.Pipe fromServerPipe = java.nio.channels.Pipe.open();
+        java.io.OutputStream adapterOut = java.nio.channels.Channels.newOutputStream(fromServerPipe.sink());
+        java.io.InputStream fromAdapter = java.nio.channels.Channels.newInputStream(fromServerPipe.source());
+        Thread server = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruIdeAdapter(ws, model, in, adapterOut).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "ide-approval-test");
+        server.start();
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(toAdapter, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(fromAdapter, StandardCharsets.UTF_8));
+        try {
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"chat\",\"params\":{"
+                    + "\"sessionId\":\"ide-appr-1\",\"cwd\":\""
+                    + dir.toString().replace("\\", "\\\\") + "\",\"text\":\"write approved\"}}\n");
+            writer.flush();
+            NObjectElement first = readUntilId(reader, "1", new ArrayList<>());
+            assertNotNull(first);
+            assertTrue(first.toString().contains("APPROVAL REQUIRED"), first.toString());
+            assertFalse(Files.exists(dir.resolve("ide-approved.txt")));
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/approvals\",\"params\":{\"sessionId\":\"ide-appr-1\"}}\n");
+            writer.flush();
+            NObjectElement listing = readUntilId(reader, "2", new ArrayList<>());
+            assertNotNull(listing);
+            NElement tickets = listing.getObject("result").get().get("tickets").orNull();
+            assertNotNull(tickets);
+            assertFalse(tickets.asArray().get().children().isEmpty(), listing.toString());
+            NObjectElement ticket = tickets.asArray().get().children().get(0).asObject().get();
+            String ticketId = ticket.getStringValue("id").get();
+            assertEquals("PENDING", ticket.getStringValue("status").get());
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/approval/decide\",\"params\":{"
+                    + "\"sessionId\":\"ide-appr-1\",\"ticket\":\"" + ticketId
+                    + "\",\"approve\":true,\"always\":false}}\n");
+            writer.flush();
+            NObjectElement decided = readUntilId(reader, "3", new ArrayList<>());
+            assertNotNull(decided);
+            assertEquals("APPROVED_ONCE", decided.getObject("result").get().getObject("ticket").get()
+                    .getStringValue("status").get());
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"chat\",\"params\":{"
+                    + "\"sessionId\":\"ide-appr-1\",\"text\":\"write approved\"}}\n");
+            writer.flush();
+            NObjectElement second = readUntilId(reader, "4", new ArrayList<>());
+            assertNotNull(second);
+            assertTrue(second.toString().contains("done:"), second.toString());
+            assertTrue(Files.exists(dir.resolve("ide-approved.txt")));
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"chat\",\"params\":{"
+                    + "\"sessionId\":\"ide-input-1\",\"cwd\":\""
+                    + dir.toString().replace("\\", "\\\\") + "\",\"text\":\"ask ide\"}}\n");
+            writer.flush();
+            NObjectElement asked = readUntilId(reader, "5", new ArrayList<>());
+            assertNotNull(asked);
+            NElement pending = asked.getObject("result").get().get("pendingInputs").orNull();
+            assertNotNull(pending);
+            assertFalse(pending.asArray().get().children().isEmpty(), asked.toString());
+            String requestId = pending.asArray().get().children().get(0).asObject().get()
+                    .getStringValue("requestId").get();
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"session/inputs\",\"params\":{\"sessionId\":\"ide-input-1\"}}\n");
+            writer.flush();
+            NObjectElement inputs = readUntilId(reader, "6", new ArrayList<>());
+            assertNotNull(inputs);
+            assertTrue(inputs.toString().contains("What now?"), inputs.toString());
+            assertTrue(inputs.toString().contains(requestId), inputs.toString());
+
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"chat\",\"params\":{"
+                    + "\"sessionId\":\"ide-input-1\",\"text\":\"Ada\",\"requestId\":\""
+                    + requestId + "\"}}\n");
+            writer.flush();
+            NObjectElement answered = readUntilId(reader, "7", new ArrayList<>());
+            assertNotNull(answered);
+            assertTrue(answered.toString().contains("answer: Ada"), answered.toString());
+        } finally {
+            writer.close();
+            reader.close();
+            server.join(5000);
         }
     }
 
