@@ -47,6 +47,11 @@ public final class NaruWebAdapter {
                   .agent { align-self: flex-start; background: #1d1f24; border: 1px solid #2c2e33; }
                   .agent.tool { border-color: #34495e; background: #151d26; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
                   .thinking { align-self: flex-start; color: #9da1aa; font-style: italic; background: transparent; border: 0; padding-left: 2px; }
+                  .msg pre { margin: 8px 0; padding: 8px 10px; border-radius: 6px; background: #101216; border: 1px solid #2c2e33; overflow-x: auto; white-space: pre; }
+                  .msg code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 90%; background: #101216; padding: 1px 4px; border-radius: 4px; }
+                  .msg pre code { padding: 0; background: transparent; }
+                  .md-head { font-weight: 700; margin: 6px 0 2px; }
+                  .md-li { margin-left: 8px; }
                   .error { color: #ff9c9c; }
                   footer { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid #2c2e33; }
                   footer textarea { resize: vertical; min-height: 44px; max-height: 180px; width: 100%; box-sizing: border-box; }
@@ -83,6 +88,8 @@ public final class NaruWebAdapter {
                   <div class="attach-row">
                     <label>Images <input id="files" type="file" accept="image/*" multiple></label>
                     <span id="filesInfo"></span>
+                    <label>Text files <input id="textFiles" type="file" multiple></label>
+                    <span id="textFilesInfo"></span>
                   </div>
                   <div class="composer-row">
                     <textarea id="prompt" placeholder="Ask NARU… (Enter to send, Shift+Enter for newline)"></textarea>
@@ -99,14 +106,43 @@ public final class NaruWebAdapter {
                 const state = {
                   token: localStorage.getItem('naru.token') || '',
                   session: localStorage.getItem('naru.session') || '',
-                  pending: [], answerRequestId: null, images: [], sending: false
+                  pending: [], answerRequestId: null, images: [], textFiles: [], sending: false
                 };
                 $('token').value = state.token;
                 $('session').value = state.session;
+                function escapeHtml(text) {
+                  return String(text == null ? '' : text)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                }
+                function renderMarkdown(text) {
+                  const codeBlocks = [];
+                  let source = String(text == null ? '' : text);
+                  source = source.replace(/```[^\\n`]*\\n?([\\s\\S]*?)```/g, (m, code) => {
+                    codeBlocks.push('<pre><code>' + escapeHtml(code) + '</code></pre>');
+                    return '@@NARU_CODE_' + (codeBlocks.length - 1) + '@@';
+                  });
+                  source = escapeHtml(source);
+                  source = source.replace(/`([^`\\n]+)`/g, '<code>$1</code>');
+                  source = source.replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<strong>$1</strong>');
+                  source = source.replace(/\\*([^*\\n]+)\\*/g, '<em>$1</em>');
+                  source = source.replace(/^#{1,6}\\s+(.+)$/gm, '<div class="md-head">$1</div>');
+                  source = source.replace(/^\\s*[-*]\\s+(.+)$/gm, '<div class="md-li">• $1</div>');
+                  source = source.replace(/\\n/g, '<br>');
+                  source = source.replace(/@@NARU_CODE_(\\d+)@@/g, (m, i) => codeBlocks[Number(i)]);
+                  return source;
+                }
                 function add(cls, text) {
                   const el = document.createElement('div');
                   el.className = 'msg ' + cls;
                   el.textContent = text;
+                  log.appendChild(el);
+                  log.scrollTop = log.scrollHeight;
+                  return el;
+                }
+                function addMarkdown(cls, text) {
+                  const el = document.createElement('div');
+                  el.className = 'msg ' + cls;
+                  el.innerHTML = renderMarkdown(text);
                   log.appendChild(el);
                   log.scrollTop = log.scrollHeight;
                   return el;
@@ -137,6 +173,36 @@ public final class NaruWebAdapter {
                     info.appendChild(chip);
                   });
                 }
+                function renderTextFiles() {
+                  const info = $('textFilesInfo');
+                  info.replaceChildren();
+                  state.textFiles.forEach((file, idx) => {
+                    const chip = document.createElement('span');
+                    chip.className = 'chip';
+                    chip.appendChild(document.createTextNode(file.name + ' '));
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.textContent = '×';
+                    remove.title = 'Remove file';
+                    remove.onclick = () => { state.textFiles.splice(idx, 1); renderTextFiles(); };
+                    chip.appendChild(remove);
+                    info.appendChild(chip);
+                  });
+                }
+                $('textFiles').onchange = async (event) => {
+                  const chosen = Array.from(event.target.files || []);
+                  for (const file of chosen) {
+                    if (state.textFiles.length >= 8) { add('agent error', 'At most 8 text files can be attached.'); break; }
+                    if (file.size > 128 * 1024) { add('agent error', 'Text file too large (max 128 KiB): ' + file.name); continue; }
+                    const content = await file.text();
+                    if (content.indexOf(String.fromCharCode(0)) >= 0) { add('agent error', 'Binary file is not supported: ' + file.name); continue; }
+                    const total = state.textFiles.reduce((n, f) => n + f.content.length, 0) + content.length;
+                    if (total > 256 * 1024) { add('agent error', 'Attached text files exceed the 256 KiB total limit.'); break; }
+                    state.textFiles.push({ name: file.name, content });
+                  }
+                  event.target.value = '';
+                  renderTextFiles();
+                };
                 $('files').onchange = async (event) => {
                   const chosen = Array.from(event.target.files || []);
                   for (const file of chosen) {
@@ -217,7 +283,7 @@ public final class NaruWebAdapter {
                       if (item.role === 'user') add('user', text);
                       else if (item.mode === 'MODEL_THINKING') add('thinking', text);
                       else if (item.mode === 'PROGRESS') continue;
-                      else add('agent', text);
+                      else addMarkdown('agent', text);
                     }
                   } catch (e) {
                     if (!String(e.message || '').includes('unknown session')) {
@@ -403,7 +469,10 @@ public final class NaruWebAdapter {
                 async function send() {
                   const text = $('prompt').value.trim();
                   const images = state.images.map(img => img.base64);
-                  if (!text && images.length === 0) return;
+                  const attachedFiles = state.textFiles.slice();
+                  if (!text && images.length === 0 && attachedFiles.length === 0) return;
+                  const attachedText = attachedFiles.map(f => '### ' + f.name + '\\n```\\n' + f.content + '\\n```').join('\\n\\n');
+                  const effectiveText = attachedText ? (attachedText + (text ? '\\n\\n' + text : '')) : text;
                   if (state.sending) { add('agent error', 'A turn is already running in this browser tab.'); return; }
                   state.token = $('token').value.trim();
                   state.session = $('session').value.trim() || state.session;
@@ -425,28 +494,36 @@ public final class NaruWebAdapter {
                   const sentImages = state.images.slice();
                   state.images = [];
                   renderImages();
-                  add('user', text || ('[' + sentImages.length + ' image(s)]'));
+                  state.textFiles = [];
+                  renderTextFiles();
+                  const displayText = text || (sentImages.length > 0 ? '[' + sentImages.length + ' image(s)]' : '[' + attachedFiles.length + ' text file(s)]');
+                  add('user', displayText);
                   const bubble = add('agent', '…');
+                  let accumulated = '';
                   state.sending = true;
                   try {
                     const answering = state.pending.length > 0;
                     const url = '/sessions/' + encodeURIComponent(state.session) + (answering ? '/inputs' : '/turns');
                     const body = answering
-                      ? { requestId: activePending, text: text, images }
-                      : { text: text, images };
+                      ? { requestId: activePending, text: effectiveText, images }
+                      : { text: effectiveText, images };
                     let firstChunk = true;
                     const result = await postStream(url, body, chunk => {
-                      if (firstChunk) { bubble.textContent = ''; firstChunk = false; }
-                      bubble.textContent += chunk;
+                      if (firstChunk) { bubble.innerHTML = ''; firstChunk = false; }
+                      accumulated += chunk;
+                      bubble.innerHTML = renderMarkdown(accumulated);
                       log.scrollTop = log.scrollHeight;
                     });
                     if (firstChunk) bubble.textContent = '';
                     if (result) {
-                      if (!bubble.textContent) {
+                      if (!accumulated) {
                         if (result.status === 'INTERRUPTED') bubble.textContent = '(cancelled)';
-                        else if (result.status !== 'AWAITING_INPUT') bubble.textContent = result.answer || '';
+                        else if (result.status !== 'AWAITING_INPUT') {
+                          accumulated = result.answer || '';
+                          if (accumulated) bubble.innerHTML = renderMarkdown(accumulated);
+                        }
                       }
-                      if (!bubble.textContent) bubble.remove();
+                      if (!bubble.textContent && !bubble.innerHTML) bubble.remove();
                       applyResult(result);
                     } else {
                       bubble.remove();

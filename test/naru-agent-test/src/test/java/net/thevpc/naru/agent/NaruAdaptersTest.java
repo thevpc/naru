@@ -98,6 +98,8 @@ public class NaruAdaptersTest {
             assertTrue(response.body().contains("/sessions/"), response.body());
             assertTrue(response.body().contains("stream=true"), "web client uses SSE streaming");
             assertTrue(response.body().contains("id=\"files\""), "web client accepts image attachments");
+            assertTrue(response.body().contains("id=\"textFiles\""), "web client accepts text file attachments");
+            assertTrue(response.body().contains("renderMarkdown"), "web client renders markdown");
             assertTrue(response.body().contains("id=\"pending\""), "web client renders pending input questions");
             assertTrue(response.body().contains("id=\"cancel\""), "web client exposes turn cancellation");
             assertTrue(response.body().contains("/cancel"), "web client calls the cancel endpoint");
