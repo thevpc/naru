@@ -3,6 +3,7 @@ package net.thevpc.naru.api.server;
 import net.thevpc.naru.api.agent.NaruInput;
 import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
+import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.model.NaruModelConfig;
@@ -20,6 +21,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.HashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Lightweight IDE adapter: newline-delimited JSON-RPC over stdio for editor extensions
@@ -29,14 +36,24 @@ import java.util.HashMap;
  * <p>Methods: {@code initialize}, {@code session/new}, {@code chat} (also
  * {@code session/prompt}) with optional editor {@code context} ({@code file},
  * {@code languageId}, {@code selection}, {@code selectionText}, {@code content}) and
- * base64 {@code images}, and {@code ping}.
+ * base64 {@code images}, {@code session/cancel}, {@code session/list}, and {@code ping}.
+ * Chats run on worker threads so cancellation notifications are read while a turn is
+ * still executing.
  */
 public final class NaruIdeAdapter {
 
     private final NaruWorkspace workspace;
     private final NaruModelConfig model;
     private final JsonRpcStdio rpc;
-    private final Map<String, String> sessions = new HashMap<>();
+    private final Map<String, String> sessions = new ConcurrentHashMap<>();
+    private final Map<String, ActiveRun> active = new ConcurrentHashMap<>();
+    private final List<Thread> workers = new CopyOnWriteArrayList<>();
+
+    private static final class ActiveRun {
+        volatile boolean cancelled;
+        volatile boolean cancelSent;
+        volatile NaruTurn turn;
+    }
 
     public NaruIdeAdapter(NaruWorkspace workspace, NaruModelConfig model, InputStream in, OutputStream out) {
         if (workspace == null) throw new IllegalArgumentException("workspace is required");
@@ -46,18 +63,42 @@ public final class NaruIdeAdapter {
     }
 
     public void run() throws Exception {
-        NObjectElement message;
-        while ((message = rpc.read()) != null) {
-            handle(message);
+        try {
+            NObjectElement message;
+            while ((message = rpc.read()) != null) {
+                handle(message);
+            }
+        } finally {
+            for (ActiveRun run : active.values()) requestCancel(run);
+            for (Thread worker : workers) {
+                try {
+                    worker.join(TimeUnit.SECONDS.toMillis(2));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
     }
 
     private void handle(NObjectElement message) {
         String method = message.getStringValue("method").orNull();
         NElement id = message.get("id").orNull();
-        if (method == null || id == null || id.isNull()) return;
+        boolean notification = id == null || id.isNull();
+        if (method == null) return;
         NObjectElement params = message.getObject("params").orNull();
         try {
+            if ("session/cancel".equals(method)) {
+                String sessionId = params == null ? null : params.getStringValue("sessionId").orNull();
+                boolean cancelled = cancelSession(sessionId);
+                if (!notification) {
+                    rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                            .set("sessionId", sessionId == null ? "" : sessionId)
+                            .set("cancelled", cancelled)
+                            .build()));
+                }
+                return;
+            }
+            if (notification) return;
             switch (method) {
                 case "initialize" -> rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
                         .set("name", "naru-ide")
@@ -68,6 +109,7 @@ public final class NaruIdeAdapter {
                                 .set("sessions", true)
                                 .set("images", true)
                                 .set("context", true)
+                                .set("cancel", true)
                                 .build())
                         .build()));
                 case "ping" -> rpc.write(JsonRpcStdio.response(id,
@@ -75,33 +117,83 @@ public final class NaruIdeAdapter {
                 case "session/new", "newSession" -> {
                     String sessionId = "ide-" + UUID.randomUUID();
                     String cwd = params == null ? null : params.getStringValue("cwd").orNull();
-                    sessions.put(sessionId, NBlankable.isBlank(cwd) ? null : cwd);
+                    sessions.put(sessionId, NBlankable.isBlank(cwd) ? "" : cwd);
                     rpc.write(JsonRpcStdio.response(id,
                             NElement.ofObjectBuilder().set("sessionId", sessionId).build()));
                 }
-                case "chat", "session/prompt" -> chat(id, params);
+                case "session/list" -> {
+                    var arr = NElement.ofArrayBuilder();
+                    sessions.keySet().stream().sorted().forEach(sid -> {
+                        String cwd = sessions.get(sid);
+                        arr.add(NElement.ofObjectBuilder().set("sessionId", sid)
+                                .set("cwd", cwd == null ? "" : cwd).build());
+                    });
+                    rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                            .set("sessions", arr.build()).build()));
+                }
+                case "chat", "session/prompt" -> {
+                    if (params == null) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "params are required"));
+                        return;
+                    }
+                    String sessionId = resolveSession(params);
+                    if (active.containsKey(sessionId)) {
+                        rpc.write(JsonRpcStdio.error(id, -32000, "session is busy: " + sessionId));
+                        return;
+                    }
+                    Thread worker = Thread.ofVirtual().start(() -> {
+                        try {
+                            chat(id, params, sessionId);
+                        } catch (Exception e) {
+                            rpc.write(JsonRpcStdio.error(id, -32603,
+                                    e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
+                        } finally {
+                            workers.remove(Thread.currentThread());
+                        }
+                    });
+                    workers.add(worker);
+                }
                 default -> rpc.write(JsonRpcStdio.error(id, -32601, "method not found: " + method));
             }
         } catch (Exception e) {
-            rpc.write(JsonRpcStdio.error(id, -32603,
-                    e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
+            if (!notification) {
+                rpc.write(JsonRpcStdio.error(id, -32603,
+                        e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
+            }
         }
     }
 
-    private void chat(NElement id, NObjectElement params) throws Exception {
-        if (params == null) {
-            rpc.write(JsonRpcStdio.error(id, -32602, "params are required"));
-            return;
-        }
+    private String resolveSession(NObjectElement params) {
         String sessionId = params.getStringValue("sessionId").orNull();
         if (NBlankable.isBlank(sessionId)) {
             sessionId = "ide-" + UUID.randomUUID();
             String cwd = params.getStringValue("cwd").orNull();
-            sessions.put(sessionId, NBlankable.isBlank(cwd) ? null : cwd);
+            sessions.put(sessionId, NBlankable.isBlank(cwd) ? "" : cwd);
         } else if (!sessions.containsKey(sessionId)) {
             String cwd = params.getStringValue("cwd").orNull();
-            sessions.put(sessionId, NBlankable.isBlank(cwd) ? null : cwd);
+            sessions.put(sessionId, NBlankable.isBlank(cwd) ? "" : cwd);
         }
+        return sessionId;
+    }
+
+    private boolean cancelSession(String sessionId) {
+        ActiveRun run = sessionId == null ? null : active.get(sessionId);
+        if (run == null) return false;
+        return requestCancel(run);
+    }
+
+    private static boolean requestCancel(ActiveRun run) {
+        if (run == null) return false;
+        run.cancelled = true;
+        NaruTurn turn = run.turn;
+        if (turn != null && !run.cancelSent) {
+            run.cancelSent = true;
+            return turn.cancel();
+        }
+        return run.turn == null;
+    }
+
+    private void chat(NElement id, NObjectElement params, String sessionId) throws Exception {
         String text = firstNonBlank(params.getStringValue("text").orNull(),
                 params.getStringValue("message").orNull(),
                 params.getStringValue("prompt").orNull());
@@ -129,23 +221,56 @@ public final class NaruIdeAdapter {
         String idempotencyKey = firstNonBlank(params.getStringValue("idempotencyKey").orNull(),
                 params.getStringValue("idempotency_key").orNull());
         if (!NBlankable.isBlank(idempotencyKey)) input = input.idempotencyKey(idempotencyKey.trim());
-        NaruTurnResult result = NaruServerSupport.await(workspace, model, sessionId, cwd, input, interaction);
-        if (result != null && result.failure() != null) {
-            rpc.write(JsonRpcStdio.error(id, -32603,
-                    result.failure().getMessage() == null ? String.valueOf(result.failure()) : result.failure().getMessage()));
+        ActiveRun run = new ActiveRun();
+        if (active.putIfAbsent(sessionId, run) != null) {
+            rpc.write(JsonRpcStdio.error(id, -32000, "session is busy: " + sessionId));
             return;
         }
-        var pending = NElement.ofArrayBuilder();
-        for (net.thevpc.naru.api.agent.NaruPendingInput p : NaruServerSupport.userFacingPendingInputs(
-                result == null ? null : result.pendingInputs())) {
-            pending.add(NaruServerSupport.pendingInputElement(p));
+        try {
+            NaruTurn turn = NaruServerSupport.submit(workspace, model, sessionId, cwd, input, interaction);
+            run.turn = turn;
+            if (run.cancelled && !run.cancelSent) {
+                run.cancelSent = true;
+                turn.cancel();
+            }
+            NaruTurnResult result = awaitTurn(run, turn);
+            if (result != null && result.failure() != null) {
+                rpc.write(JsonRpcStdio.error(id, -32603,
+                        result.failure().getMessage() == null ? String.valueOf(result.failure()) : result.failure().getMessage()));
+                return;
+            }
+            var pending = NElement.ofArrayBuilder();
+            for (net.thevpc.naru.api.agent.NaruPendingInput p : NaruServerSupport.userFacingPendingInputs(
+                    result == null ? null : result.pendingInputs())) {
+                pending.add(NaruServerSupport.pendingInputElement(p));
+            }
+            rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                    .set("sessionId", sessionId)
+                    .set("answer", interaction.answer())
+                    .set("status", result == null || result.status() == null ? "COMPLETED" : result.status().name())
+                    .set("pendingInputs", pending.build())
+                    .build()));
+        } finally {
+            active.remove(sessionId, run);
         }
-        rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
-                .set("sessionId", sessionId)
-                .set("answer", interaction.answer())
-                .set("status", result == null || result.status() == null ? "COMPLETED" : result.status().name())
-                .set("pendingInputs", pending.build())
-                .build()));
+    }
+
+    private static NaruTurnResult awaitTurn(ActiveRun run, NaruTurn turn) throws Exception {
+        CompletableFuture<NaruTurnResult> future = turn.result();
+        while (true) {
+            try {
+                return future.get(100, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException ignored) {
+                if (run.cancelled && !run.cancelSent) {
+                    run.cancelSent = true;
+                    turn.cancel();
+                }
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception ex) throw ex;
+                throw e;
+            }
+        }
     }
 
     private static String contextPrefix(NElement contextEl) {

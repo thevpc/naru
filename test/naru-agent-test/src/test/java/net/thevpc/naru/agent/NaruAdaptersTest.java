@@ -34,6 +34,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -127,6 +130,112 @@ public class NaruAdaptersTest {
         }
     }
 
+    private static NaruModelConfig blockingModel(String providerName, CountDownLatch entered, CountDownLatch release) {
+        NaruScriptedModelProvider provider = new NaruScriptedModelProvider(providerName)
+                .when("wait for cancel", r -> {
+                    entered.countDown();
+                    try {
+                        release.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return NaruMessageAssistant.answer("late answer");
+                });
+        NExtensions.of().registerInstance(NaruModelProvider.class, provider);
+        return new NaruModelConfig(NaruModelKey.of(providerName + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
+    }
+
+    @Test
+    void httpCancelEndpointInterruptsActiveTurnWithoutWaitingForModel() throws Exception {
+        Path dir = Files.createTempDirectory("naru-http-cancel-");
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        NaruModelConfig model = blockingModel("http-cancel-" + System.nanoTime(), entered, release);
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        try (NaruHttpTurnServer server = new NaruHttpTurnServer(ws, "token", model).start(0)) {
+            HttpClient client = HttpClient.newHttpClient();
+            HttpResponse<String> created = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions"))
+                    .header("Authorization", "Bearer token")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"cancel-http\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, created.statusCode(), created.body());
+            CompletableFuture<HttpResponse<String>> pending = client.sendAsync(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/cancel-http/turns"))
+                    .header("Authorization", "Bearer token")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"text\":\"wait for cancel\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "turn reached the model");
+            HttpResponse<String> cancelled = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/cancel-http/cancel"))
+                    .header("Authorization", "Bearer token")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, cancelled.statusCode(), cancelled.body());
+            NObjectElement cancelBody = NElementReader.ofJson().read(cancelled.body()).asObject().get();
+            assertEquals(true, cancelBody.getBooleanValue("cancelled").orNull(), cancelled.body());
+            HttpResponse<String> turn = pending.get(30, TimeUnit.SECONDS);
+            assertEquals(200, turn.statusCode(), turn.body());
+            NObjectElement turnBody = NElementReader.ofJson().read(turn.body()).asObject().get();
+            assertEquals("INTERRUPTED", turnBody.getStringValue("status").orNull(), turn.body());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void acpCancelNotificationCancelsRunningPrompt() throws Exception {
+        Path dir = Files.createTempDirectory("naru-acp-cancel-");
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        NaruModelConfig model = blockingModel("acp-cancel-" + System.nanoTime(), entered, release);
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        PipedInputStream in = new PipedInputStream();
+        PipedOutputStream toAdapter = new PipedOutputStream(in);
+        PipedInputStream fromAdapter = new PipedInputStream();
+        PipedOutputStream adapterOut = new PipedOutputStream(fromAdapter);
+        Thread server = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruAcpAdapter(ws, model, in, adapterOut).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "acp-cancel-test");
+        server.start();
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(toAdapter, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(fromAdapter, StandardCharsets.UTF_8));
+        try {
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n");
+            writer.flush();
+            assertNotNull(readUntilId(reader, "1", new ArrayList<>()));
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\""
+                    + dir.toString().replace("\\", "\\\\") + "\"}}\n");
+            writer.flush();
+            NObjectElement created = readUntilId(reader, "2", new ArrayList<>());
+            assertNotNull(created);
+            String sessionId = created.getObject("result").get().getStringValue("sessionId").get();
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\""
+                    + sessionId + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"wait for cancel\"}]}}\n");
+            writer.flush();
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "ACP prompt reached the model");
+            writer.write("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\""
+                    + sessionId + "\"}}\n");
+            writer.flush();
+            NObjectElement done = readUntilId(reader, "3", new ArrayList<>());
+            assertNotNull(done);
+            assertEquals("cancelled", done.getObject("result").get().getStringValue("stopReason").get());
+        } finally {
+            release.countDown();
+            writer.close();
+            reader.close();
+            server.join(5000);
+        }
+    }
+
     @Test
     void acpAdapterHandlesInitializeSessionPromptAndStreamingUpdates() throws Exception {
         Path dir = Files.createTempDirectory("naru-acp-");
@@ -178,6 +287,53 @@ public class NaruAdaptersTest {
             }
             assertTrue(sawChunk, "agent_message_chunk notification carries the answer: " + seen);
         } finally {
+            writer.close();
+            reader.close();
+            server.join(5000);
+        }
+    }
+
+    @Test
+    void ideCancelNotificationCancelsRunningChat() throws Exception {
+        Path dir = Files.createTempDirectory("naru-ide-cancel-");
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        NaruModelConfig model = blockingModel("ide-cancel-" + System.nanoTime(), entered, release);
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        PipedInputStream in = new PipedInputStream();
+        PipedOutputStream toAdapter = new PipedOutputStream(in);
+        PipedInputStream fromAdapter = new PipedInputStream();
+        PipedOutputStream adapterOut = new PipedOutputStream(fromAdapter);
+        Thread server = new Thread(() -> {
+            Nuts.require();
+            try {
+                new NaruIdeAdapter(ws, model, in, adapterOut).run();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "ide-cancel-test");
+        server.start();
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(toAdapter, StandardCharsets.UTF_8));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(fromAdapter, StandardCharsets.UTF_8));
+        try {
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n");
+            writer.flush();
+            NObjectElement init = readUntilId(reader, "1", new ArrayList<>());
+            assertNotNull(init);
+            assertEquals(true, init.getObject("result").get().getObject("capabilities").get()
+                    .getBooleanValue("cancel").get());
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"chat\",\"params\":{"
+                    + "\"sessionId\":\"ide-cancel-1\",\"text\":\"wait for cancel\"}}\n");
+            writer.flush();
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "IDE chat reached the model");
+            writer.write("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{"
+                    + "\"sessionId\":\"ide-cancel-1\"}}\n");
+            writer.flush();
+            NObjectElement done = readUntilId(reader, "2", new ArrayList<>());
+            assertNotNull(done);
+            assertEquals("INTERRUPTED", done.getObject("result").get().getStringValue("status").get());
+        } finally {
+            release.countDown();
             writer.close();
             reader.close();
             server.join(5000);

@@ -310,6 +310,40 @@ public class NaruSessionHandleTurnTest {
 
     @Test
     @Timeout(120)
+    public void cancelRequestsInterruptionAndReportsInterrupted() throws Exception {
+        NaruWorkspace ws = workspace();
+        String id = "cancel-" + UUID.randomUUID();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean block = new AtomicBoolean(true);
+        CountingProvider.beforeChat = request -> {
+            if (block.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    release.await(1, TimeUnit.MINUTES);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        try {
+            Answer a1 = new Answer();
+            NaruTurn turn = handleWithPolicy(ws, id, a1, Duration.ZERO, NaruBusyPolicy.QUEUE, null)
+                    .submit(NaruInput.of("long"));
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "turn never reached the model");
+            assertTrue(turn.cancel(), "the active turn reports that cancellation was requested");
+            NaruTurnResult r = turn.result().get(30, TimeUnit.SECONDS);
+            assertEquals(NaruTurnStatus.INTERRUPTED, r.status());
+            assertNull(r.failure());
+            assertTrue(!turn.cancel(), "cancelling a finished turn is a no-op");
+        } finally {
+            CountingProvider.beforeChat = null;
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(120)
     public void disconnectDetachesEventsButTurnStillPersists() throws Exception {
         NaruWorkspace ws = workspace();
         String id = "disconnect-" + UUID.randomUUID();

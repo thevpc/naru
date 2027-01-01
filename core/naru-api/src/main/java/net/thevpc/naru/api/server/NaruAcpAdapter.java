@@ -93,7 +93,7 @@ public final class NaruAcpAdapter {
                 ActiveRun run = sessionId == null ? null : active.get(sessionId);
                 if (run != null) {
                     run.cancelled = true;
-                    if (run.turn != null) run.turn.disconnect();
+                    if (run.turn != null) run.turn.cancel();
                 }
             }
             return;
@@ -200,6 +200,7 @@ public final class NaruAcpAdapter {
             NaruTurn turn = NaruServerSupport.submit(workspace, model, sessionId, state.cwd(),
                     NaruInput.of(text, images), interaction);
             run.turn = turn;
+            if (run.cancelled) turn.cancel();
             var future = turn.result();
             while (true) {
                 if (run.cancelled) {

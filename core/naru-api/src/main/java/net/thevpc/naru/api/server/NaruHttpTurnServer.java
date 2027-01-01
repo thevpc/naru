@@ -60,6 +60,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code GET /sessions/{id}/approvals} and
  *       {@code POST /sessions/{id}/approvals/{ticket}} with {@code {"approve":true,"always":false}}
  *       to list and decide permission approval tickets.</li>
+ *   <li>{@code POST /sessions/{id}/cancel} to interrupt active/queued turns for the
+ *       session and resolve them as {@code INTERRUPTED}.</li>
  * </ul>
  */
 public final class NaruHttpTurnServer implements AutoCloseable {
@@ -68,6 +70,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
     private final String token;
     private final NaruModelConfig model;
     private final Set<String> knownSessions = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Set<NaruTurn>> activeTurns = new ConcurrentHashMap<>();
     private HttpServer http;
     private ExecutorService executor;
 
@@ -194,6 +197,16 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             }
             if ("POST".equals(method) && "/sessions".equals(path)) {
                 createSession(exchange);
+                return;
+            }
+            if ("POST".equals(method) && path.startsWith("/sessions/") && path.endsWith("/cancel")) {
+                String rawId = path.substring("/sessions/".length(), path.length() - "/cancel".length());
+                String id = URLDecoder.decode(rawId, StandardCharsets.UTF_8);
+                if (!validId(id)) {
+                    json(exchange, 400, "error", "invalid session id");
+                    return;
+                }
+                cancelTurns(exchange, id);
                 return;
             }
             if ("POST".equals(method) && path.startsWith("/sessions/") && path.endsWith("/turns")) {
@@ -419,7 +432,40 @@ public final class NaruHttpTurnServer implements AutoCloseable {
         NaruInput input = NaruInput.of(text == null ? "" : text, images);
         if (requestId != null && !requestId.isBlank()) input = input.requestId(requestId);
         if (idempotencyKey != null && !idempotencyKey.isBlank()) input = input.idempotencyKey(idempotencyKey);
-        return NaruServerSupport.await(workspace, model, id, null, input, interaction);
+        NaruTurn turn = NaruServerSupport.submit(workspace, model, id, null, input, interaction);
+        Set<NaruTurn> turns = activeTurns.computeIfAbsent(id, k -> ConcurrentHashMap.newKeySet());
+        turns.add(turn);
+        try {
+            try {
+                return turn.result().get(15, TimeUnit.MINUTES);
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception ex) throw ex;
+                throw e;
+            }
+        } finally {
+            turns.remove(turn);
+            if (turns.isEmpty()) activeTurns.remove(id, turns);
+        }
+    }
+
+    private void cancelTurns(HttpExchange exchange, String id) throws IOException {
+        if (!sessionExists(id)) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        Set<NaruTurn> turns = activeTurns.get(id);
+        int requested = 0;
+        if (turns != null) {
+            for (NaruTurn turn : new ArrayList<>(turns)) {
+                if (turn.cancel()) requested++;
+            }
+        }
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("session", id)
+                .set("cancelled", requested > 0)
+                .set("cancelledTurns", requested)
+                .build());
     }
 
     private static NElement resultElement(String id, NaruTurnResult result, String answer) {

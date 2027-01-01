@@ -320,6 +320,39 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
     }
 
     /** Make {@code pending} the active turn whose output goes to its interaction. Called under the live monitor. */
+    /**
+     * Requests cancellation of the work driven by the live session: marks the turn outcome
+     * INTERRUPTED and cancels its active task(s). The driver completes the futures once the
+     * session has no live tasks, exactly as the busy-interrupt path does.
+     */
+    private static boolean cancelLive(Live live, Pending pending) {
+        if (pending == null || pending.future.isDone()) return false;
+        List<NaruTask> toCancel = new ArrayList<>();
+        synchronized (live.monitor) {
+            if (pending.future.isDone()) return false;
+            live.interrupted = true;
+            for (NaruTask t : live.session.tasks()) {
+                if (t != null && !t.status().isCompleted()) toCancel.add(t);
+            }
+            // Do not wake the driver before the tasks are actually cancelled: it could
+            // observe KILLED status while the session is still stopping and start a
+            // stop-the-world save that waits on the worker still inside the running tick.
+        }
+        for (NaruTask t : toCancel) {
+            try {
+                t.cancel("cancelled by user");
+            } catch (RuntimeException ignored) {
+                // cancellation is best-effort per task; the driver still sees the status changes
+            }
+        }
+        // A pending turn may arrive just before its task is registered; wake the driver again.
+        synchronized (live.monitor) {
+            live.changes++;
+            live.monitor.notifyAll();
+        }
+        return true;
+    }
+
     private void activateCurrent(Live live, Pending pending, long targetTaskId) {
         live.current = pending;
         pending.targetTaskId = targetTaskId;
@@ -531,7 +564,10 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
                             ? NaruTurnResult.interrupted(pendingInputs, lagged)
                             : NaruTurnResult.completed(lagged);
                     live.recordOutcomes(result);
-                    if (live.session.isRunning()) {
+                    // An interrupted session has already stopped and persisted its terminal
+                    // task transitions; a stop-the-world save here can wait forever on a
+                    // worker still unwinding the cancelled tick.
+                    if (!live.interrupted && live.session.isRunning()) {
                         live.session.save();
                     }
                     // released before reported, as in hibernateLive
@@ -786,6 +822,18 @@ final class NaruSessionHandleImpl implements NaruSessionHandle {
 
         public CompletableFuture<NaruTurnResult> result() {
             return pending.future;
+        }
+
+        public boolean cancel() {
+            Pending p = pending;
+            if (p == null || p.future.isDone()) return false;
+            if (live == null) {
+                // still waiting for a session slot: complete the turn without activating a session
+                if (!p.future.complete(NaruTurnResult.interrupted(List.of(), false))) return false;
+                if (p.events != null) p.events.close();
+                return true;
+            }
+            return cancelLive(live, p);
         }
 
         public void disconnect() {
