@@ -3,6 +3,11 @@ package net.thevpc.naru.api.server;
 import net.thevpc.naru.api.agent.NaruInput;
 import net.thevpc.naru.api.agent.NaruInteraction;
 import net.thevpc.naru.api.agent.NaruLogMode;
+import net.thevpc.naru.api.agent.NaruReplayItem;
+import net.thevpc.naru.api.agent.NaruRole;
+import net.thevpc.naru.api.agent.NaruSessionHistory;
+import net.thevpc.naru.api.agent.NaruToolCallEvent;
+import net.thevpc.naru.api.agent.NaruTranscriptReplay;
 import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
@@ -19,8 +24,8 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
-import java.util.HashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -36,9 +41,9 @@ import java.util.concurrent.TimeoutException;
  * <p>Methods: {@code initialize}, {@code session/new}, {@code chat} (also
  * {@code session/prompt}) with optional editor {@code context} ({@code file},
  * {@code languageId}, {@code selection}, {@code selectionText}, {@code content}) and
- * base64 {@code images}, {@code session/cancel}, {@code session/list}, and {@code ping}.
- * Chats run on worker threads so cancellation notifications are read while a turn is
- * still executing.
+ * base64 {@code images}, {@code session/cancel}, {@code session/list},
+ * {@code session/load}, {@code session/history}, and {@code ping}. Chats run on worker
+ * threads so cancellation notifications are read while a turn is still executing.
  */
 public final class NaruIdeAdapter {
 
@@ -110,6 +115,9 @@ public final class NaruIdeAdapter {
                                 .set("images", true)
                                 .set("context", true)
                                 .set("cancel", true)
+                                .set("history", true)
+                                .set("load", true)
+                                .set("savedSessions", true)
                                 .build())
                         .build()));
                 case "ping" -> rpc.write(JsonRpcStdio.response(id,
@@ -122,14 +130,94 @@ public final class NaruIdeAdapter {
                             NElement.ofObjectBuilder().set("sessionId", sessionId).build()));
                 }
                 case "session/list" -> {
+                    Map<String, NElement> rows = new TreeMap<>();
+                    try {
+                        for (var info : workspace.sessionCatalog().list()) {
+                            if (info == null || info.getUuid() == null) continue;
+                            rows.put(info.getUuid(), NElement.ofObjectBuilder()
+                                    .set("sessionId", info.getUuid())
+                                    .set("name", info.getName() == null ? "" : info.getName())
+                                    .set("saved", true)
+                                    .set("live", workspace.session(info.getUuid()).isPresent())
+                                    .build());
+                        }
+                    } catch (RuntimeException ignored) {
+                    }
+                    for (Map.Entry<String, String> e : sessions.entrySet()) {
+                        NObjectElement existing = rows.get(e.getKey()) == null ? null : rows.get(e.getKey()).asObject().orNull();
+                        var b = NElement.ofObjectBuilder()
+                                .set("sessionId", e.getKey())
+                                .set("cwd", e.getValue() == null ? "" : e.getValue())
+                                .set("saved", existing != null)
+                                .set("live", workspace.session(e.getKey()).isPresent());
+                        if (existing != null && existing.getStringValue("name").orNull() != null) {
+                            b.set("name", existing.getStringValue("name").orNull());
+                        }
+                        rows.put(e.getKey(), b.build());
+                    }
                     var arr = NElement.ofArrayBuilder();
-                    sessions.keySet().stream().sorted().forEach(sid -> {
-                        String cwd = sessions.get(sid);
-                        arr.add(NElement.ofObjectBuilder().set("sessionId", sid)
-                                .set("cwd", cwd == null ? "" : cwd).build());
-                    });
+                    for (NElement row : rows.values()) arr.add(row);
                     rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
                             .set("sessions", arr.build()).build()));
+                }
+                case "session/load" -> {
+                    if (params == null || NBlankable.isBlank(params.getStringValue("sessionId").orNull())) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "sessionId is required"));
+                        return;
+                    }
+                    String sessionId = params.getStringValue("sessionId").get().trim();
+                    if (!sessionExists(sessionId)) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "unknown session: " + sessionId));
+                        return;
+                    }
+                    String cwd = params.getStringValue("cwd").orNull();
+                    sessions.put(sessionId, NBlankable.isBlank(cwd) ? "" : cwd);
+                    rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                            .set("sessionId", sessionId).build()));
+                }
+                case "session/history" -> {
+                    if (params == null || NBlankable.isBlank(params.getStringValue("sessionId").orNull())) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "sessionId is required"));
+                        return;
+                    }
+                    String sessionId = params.getStringValue("sessionId").get().trim();
+                    if (!sessionExists(sessionId)) {
+                        rpc.write(JsonRpcStdio.error(id, -32602, "unknown session: " + sessionId));
+                        return;
+                    }
+                    var items = NElement.ofArrayBuilder();
+                    for (NaruSessionHistory.TaskMessages task : NaruSessionHistory.read(workspace, sessionId)) {
+                        for (NaruReplayItem item : NaruTranscriptReplay.replay(task.taskId(), task.messages())) {
+                            var o = NElement.ofObjectBuilder()
+                                    .set("taskId", task.taskId())
+                                    .set("taskName", task.taskName())
+                                    .set("mode", item.mode() == null ? "PROGRESS" : item.mode().name());
+                            if (item.isToolCall()) {
+                                NaruToolCallEvent tc = item.toolCall();
+                                o.set("kind", "tool");
+                                if (tc.callId() != null) o.set("toolCallId", tc.callId());
+                                if (tc.toolName() != null) o.set("toolName", tc.toolName());
+                                if (tc.kind() != null) o.set("status", tc.kind().name());
+                                var args = NElement.ofObjectBuilder();
+                                for (Map.Entry<String, NElement> a : tc.arguments().entrySet()) {
+                                    args.set(a.getKey(), a.getValue());
+                                }
+                                o.set("arguments", args.build());
+                                if (tc.result() != null) o.set("result", tc.result());
+                            } else {
+                                o.set("kind", "text");
+                                String role = item.message() != null && item.message().getRole() != null
+                                        ? item.message().getRole().name() : "assistant";
+                                o.set("role", role);
+                                o.set("text", item.text() == null ? "" : NText.of(item.text()).filteredText());
+                            }
+                            items.add(o.build());
+                        }
+                    }
+                    rpc.write(JsonRpcStdio.response(id, NElement.ofObjectBuilder()
+                            .set("sessionId", sessionId)
+                            .set("items", items.build())
+                            .build()));
                 }
                 case "chat", "session/prompt" -> {
                     if (params == null) {
@@ -161,6 +249,17 @@ public final class NaruIdeAdapter {
                         e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
             }
         }
+    }
+
+    private boolean sessionExists(String sessionId) {
+        if (sessions.containsKey(sessionId)) return true;
+        try {
+            for (var info : workspace.sessionCatalog().list()) {
+                if (info != null && sessionId.equals(info.getUuid())) return true;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
     }
 
     private String resolveSession(NObjectElement params) {
