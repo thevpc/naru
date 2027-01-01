@@ -69,3 +69,4 @@ documentation/.naru
 /target/
 /test/target/
 /.naru/stores/skills/trust/sessiondir/.lock
+/integrations/naru-spring-boot-starter/target/

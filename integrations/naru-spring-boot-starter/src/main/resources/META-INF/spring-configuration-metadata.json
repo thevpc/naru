@@ -1,0 +1,12 @@
+{
+  "groups": [{"name": "naru", "type": "net.thevpc.naru.spring.NaruProperties"}],
+  "properties": [
+    {"name": "naru.project-dir", "type": "java.lang.String", "description": "Project directory for the NARU workspace."},
+    {"name": "naru.model", "type": "java.lang.String", "description": "Default provider/model key for NARU sessions."},
+    {"name": "naru.server.enabled", "type": "java.lang.Boolean", "defaultValue": false, "description": "Start the built-in NARU HTTP/web server."},
+    {"name": "naru.server.bind-address", "type": "java.lang.String", "defaultValue": "127.0.0.1", "description": "Bind address for the HTTP/web server."},
+    {"name": "naru.server.port", "type": "java.lang.Integer", "defaultValue": 8765, "description": "Port for the HTTP/web server (0 picks a free port)."},
+    {"name": "naru.server.token", "type": "java.lang.String", "description": "Bearer token for the HTTP/web server."},
+    {"name": "naru.server.tags", "type": "java.lang.String", "description": "Comma-separated tool tags for server sessions; 'none' for text-only."}
+  ]
+}

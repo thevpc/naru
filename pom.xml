@@ -19,6 +19,7 @@
 
         <module>modules</module>
         <module>profiles</module>
+        <module>integrations/naru-spring-boot-starter</module>
         <module>test</module>
 
         <module>app/naru</module>
