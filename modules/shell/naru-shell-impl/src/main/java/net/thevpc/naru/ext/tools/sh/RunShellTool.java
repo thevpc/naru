@@ -92,9 +92,23 @@ public class RunShellTool extends DefaultNaruTool {
             });
             readerThread.start();
 
-            boolean finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeoutSec));
+            boolean finished = false;
+            while (true) {
+                long remain = deadline - System.nanoTime();
+                if (remain <= 0) break;
+                if (proc.waitFor(Math.min(100, Math.max(1, TimeUnit.NANOSECONDS.toMillis(remain))), TimeUnit.MILLISECONDS)) {
+                    finished = true;
+                    break;
+                }
+                if (context.task().isKillRequested() || context.task().isInterruptRequested()) {
+                    ShellProcesses.terminateTree(proc, 500);
+                    readerThread.join(1000);
+                    return "(no output)\n\n<shell_metadata>\nshell tool command cancelled\n</shell_metadata>";
+                }
+            }
             if (!finished) {
-                proc.destroyForcibly();
+                ShellProcesses.terminateTree(proc, 500);
                 readerThread.join(1000);
                 long timeoutMs = (long) timeoutSec * 1000;
                 return String.format("(no output)\n\n<shell_metadata>\nshell tool terminated command after exceeding timeout %d ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.\n</shell_metadata>", timeoutMs);

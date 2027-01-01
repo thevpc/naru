@@ -43,7 +43,11 @@ public class NaruShToolsetProvider implements NaruToolsetProvider {
 
     private List<NaruTool> shellTools() {
         return Arrays.asList(
-                new RunShellTool()
+                new RunShellTool(),
+                new ShellJobTools.StartTool(),
+                new ShellJobTools.OutputTool(),
+                new ShellJobTools.StatusTool(),
+                new ShellJobTools.KillTool()
         );
     }
 

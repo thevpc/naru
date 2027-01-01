@@ -1,2 +1,3 @@
 net.thevpc.naru.ext.tools.sh.NaruShToolsetProvider
 net.thevpc.naru.ext.tools.sh.NaruShDirectiveProvider
+net.thevpc.naru.ext.tools.sh.ShellSessionExtension
