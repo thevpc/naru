@@ -121,8 +121,8 @@ public class NaruPlanModeToolGateTest {
             "code_symbols", "find_symbol", "project_map", "project_summary",
             // git reads
             "git_diff", "git_log", "git_status", "git_worktree_list",
-            // semantic search (in-memory index, no repo mutation)
-            "semantic_index", "semantic_search",
+            // semantic search and read-only document extraction (no repo mutation)
+            "semantic_index", "semantic_search", "document_extract",
             // planning itself
             "plan_create", "plan_add", "plan_get", "plan_update",
             // a clarifying question to the user: no file, process or network effect

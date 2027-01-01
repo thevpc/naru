@@ -1,6 +1,7 @@
 package net.thevpc.naru.ext.tools.semantic.rag;
 
 import net.thevpc.naru.api.model.NaruMessage;
+import net.thevpc.naru.ext.tools.semantic.document.DocumentTextExtractor;
 import net.thevpc.naru.ext.tools.semantic.spi.EmbeddingProvider;
 import net.thevpc.nuts.io.NPath;
 
@@ -52,7 +53,13 @@ public final class RagIndex {
 
     public int indexFile(String documentId, NPath file, int chunkSize, int overlap) {
         if (file == null) throw new IllegalArgumentException("file is required");
-        return indexDocument(documentId, file.toString(), file.readString(), chunkSize, overlap);
+        String text;
+        try {
+            text = DocumentTextExtractor.extract(file);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException("could not extract document " + file, e);
+        }
+        return indexDocument(documentId, file.toString(), text, chunkSize, overlap);
     }
 
     /**

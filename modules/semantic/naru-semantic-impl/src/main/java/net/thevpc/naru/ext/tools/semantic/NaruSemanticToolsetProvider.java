@@ -5,6 +5,7 @@ import net.thevpc.naru.api.registry.NaruTool;
 import net.thevpc.naru.api.registry.NaruToolset;
 import net.thevpc.naru.api.registry.NaruToolsetProvider;
 import net.thevpc.naru.ext.tools.semantic.tools.SemanticIndexTool;
+import net.thevpc.naru.ext.tools.semantic.tools.DocumentExtractTool;
 import net.thevpc.naru.ext.tools.semantic.tools.SemanticSearchTool;
 import net.thevpc.naru.ext.tools.semantic.memory.MemoryAddTool;
 import net.thevpc.naru.ext.tools.semantic.memory.MemorySearchTool;
@@ -45,6 +46,7 @@ public class NaruSemanticToolsetProvider implements NaruToolsetProvider {
         return Arrays.asList(
                 new SemanticSearchTool(),
                 new SemanticIndexTool(),
+                new DocumentExtractTool(),
                 new MemoryAddTool(),
                 new MemorySearchTool()
         );

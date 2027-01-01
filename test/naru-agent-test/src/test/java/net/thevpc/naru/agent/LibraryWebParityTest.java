@@ -88,7 +88,7 @@ public class LibraryWebParityTest {
             for (String tool : List.of("file_write", "file_read", "run_shell", "git_status",
                     "web_fetch", "browser_navigate", "browser_snapshot", "browser_screenshot",
                     "image_generate", "ask_user", "delegate_to_model", "plan_create",
-                    "memory_search", "code_symbols")) {
+                    "memory_search", "document_extract", "code_symbols")) {
                 assertTrue(session.registry().findTool(tool).isPresent(),
                         "full feature tool missing from library classpath: " + tool);
             }
