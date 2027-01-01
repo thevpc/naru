@@ -105,6 +105,8 @@ public class NaruAdaptersTest {
             assertTrue(response.body().contains("/cancel"), "web client calls the cancel endpoint");
             assertTrue(response.body().contains("/history"), "web client loads saved history");
             assertTrue(response.body().contains("id=\"renameSession\""), "web client can rename a session");
+            assertTrue(response.body().contains("id=\"model\""), "web client can select a model");
+            assertTrue(response.body().contains("/models"), "web client loads the model catalog");
             assertTrue(response.body().contains("id=\"deleteSession\""), "web client can delete a saved session");
             assertTrue(NaruWebAdapter.serves("GET", "/web"), "web route serves the page");
             assertFalse(NaruWebAdapter.serves("POST", "/web"), "only GET is served");

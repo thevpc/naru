@@ -70,6 +70,7 @@ public final class NaruWebAdapter {
                   <label>Token <input id="token" type="password" placeholder="bearer token" size="22"></label>
                   <label>Session <input id="session" list="sessionOptions" placeholder="session id" size="16"></label>
                   <datalist id="sessionOptions"></datalist>
+                  <label>Model <select id="model"><option value="">Default model</option></select></label>
                   <button id="connect">Connect</button>
                   <button id="newSession">New</button>
                   <button id="renameSession">Rename</button>
@@ -249,6 +250,31 @@ public final class NaruWebAdapter {
                     renderPending();
                   } catch (e) { state.pending = []; renderPending(); }
                 }
+                async function refreshModels() {
+                  const select = $('model');
+                  const previous = select.value || '';
+                  try {
+                    const listing = await api('/models');
+                    select.replaceChildren();
+                    const def = document.createElement('option');
+                    def.value = '';
+                    def.textContent = listing && listing.default ? ('Default (' + listing.default + ')') : 'Default model';
+                    select.appendChild(def);
+                    for (const m of (listing && listing.models) || []) {
+                      const option = document.createElement('option');
+                      option.value = m.key;
+                      option.textContent = m.key + (m.local ? ' [local]' : '') + (m.free ? ' [free]' : '');
+                      select.appendChild(option);
+                    }
+                    if (previous && Array.from(select.options).some(o => o.value === previous)) select.value = previous;
+                  } catch (e) {
+                    select.replaceChildren();
+                    const fallback = document.createElement('option');
+                    fallback.value = '';
+                    fallback.textContent = 'Default model';
+                    select.appendChild(fallback);
+                  }
+                }
                 async function refreshSessions() {
                   const listing = await api('/sessions');
                   const sessions = (listing && listing.sessions) || [];
@@ -349,6 +375,7 @@ public final class NaruWebAdapter {
                   state.token = $('token').value.trim();
                   localStorage.setItem('naru.token', state.token);
                   try {
+                    await refreshModels();
                     const sessions = await refreshSessions();
                     if (!state.session && sessions.length) state.session = sessions[0].id;
                     if (!state.session) {
@@ -504,9 +531,10 @@ public final class NaruWebAdapter {
                   try {
                     const answering = state.pending.length > 0;
                     const url = '/sessions/' + encodeURIComponent(state.session) + (answering ? '/inputs' : '/turns');
+                    const model = $('model').value;
                     const body = answering
-                      ? { requestId: activePending, text: effectiveText, images }
-                      : { text: effectiveText, images };
+                      ? { requestId: activePending, text: effectiveText, images, model: model || undefined }
+                      : { text: effectiveText, images, model: model || undefined };
                     let firstChunk = true;
                     const result = await postStream(url, body, chunk => {
                       if (firstChunk) { bubble.innerHTML = ''; firstChunk = false; }
