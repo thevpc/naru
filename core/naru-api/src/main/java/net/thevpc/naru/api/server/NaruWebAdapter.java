@@ -67,6 +67,7 @@ public final class NaruWebAdapter {
                   <datalist id="sessionOptions"></datalist>
                   <button id="connect">Connect</button>
                   <button id="newSession">New</button>
+                  <button id="renameSession">Rename</button>
                   <button id="deleteSession">Delete</button>
                   <button id="approvalsBtn">Approvals</button>
                 </header>
@@ -237,6 +238,20 @@ public final class NaruWebAdapter {
                     add('agent', 'Created session: ' + state.session);
                     refreshSessions().catch(() => {});
                   } catch (e) { add('agent error', 'Create failed: ' + e.message); }
+                };
+                $('renameSession').onclick = async () => {
+                  state.token = $('token').value.trim();
+                  state.session = $('session').value.trim() || state.session;
+                  if (!state.session) return;
+                  const name = window.prompt('Session name');
+                  if (name === null || !name.trim()) return;
+                  try {
+                    const renamed = await api('/sessions/' + encodeURIComponent(state.session) + '/rename', {
+                      method: 'POST', body: JSON.stringify({ name: name.trim() })
+                    });
+                    add('agent', 'Renamed session to ' + renamed.name + '.');
+                    refreshSessions().catch(() => {});
+                  } catch (e) { add('agent error', 'Rename failed: ' + e.message); }
                 };
                 $('deleteSession').onclick = async () => {
                   state.token = $('token').value.trim();

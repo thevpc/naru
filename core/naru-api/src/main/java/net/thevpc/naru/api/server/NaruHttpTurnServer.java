@@ -14,6 +14,8 @@ import net.thevpc.naru.api.agent.NaruLogMode;
 import net.thevpc.naru.api.agent.NaruSessionBuilder;
 import net.thevpc.naru.api.agent.NaruSessionBusyException;
 import net.thevpc.naru.api.agent.NaruSessionHandle;
+import net.thevpc.naru.api.agent.NaruSessionNameSource;
+import net.thevpc.naru.api.agent.NaruSessionNames;
 import net.thevpc.naru.api.agent.NaruSessionHistory;
 import net.thevpc.naru.api.agent.NaruToolCallEvent;
 import net.thevpc.naru.api.agent.NaruTranscriptReplay;
@@ -69,6 +71,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code GET /sessions/{id}/history?limit=200} to read the durable transcript
  *       (text and tool-call items) without activating a session.</li>
  *   <li>{@code DELETE /sessions/{id}} to delete a saved (non-live) session.</li>
+ *   <li>{@code POST /sessions/{id}/rename} with {@code {"name":"..."}} to rename a
+ *       saved or live session.</li>
  * </ul>
  */
 public final class NaruHttpTurnServer implements AutoCloseable {
@@ -214,6 +218,16 @@ public final class NaruHttpTurnServer implements AutoCloseable {
                     return;
                 }
                 cancelTurns(exchange, id);
+                return;
+            }
+            if ("POST".equals(method) && path.startsWith("/sessions/") && path.endsWith("/rename")) {
+                String rawId = path.substring("/sessions/".length(), path.length() - "/rename".length());
+                String id = URLDecoder.decode(rawId, StandardCharsets.UTF_8);
+                if (!validId(id)) {
+                    json(exchange, 400, "error", "invalid session id");
+                    return;
+                }
+                renameSession(exchange, id);
                 return;
             }
             if ("GET".equals(method) && path.startsWith("/sessions/") && path.endsWith("/history")) {
@@ -550,6 +564,67 @@ public final class NaruHttpTurnServer implements AutoCloseable {
                 .set("items", items.build())
                 .set("count", entries.size())
                 .set("truncated", truncated)
+                .build());
+    }
+
+    private void renameSession(HttpExchange exchange, String id) throws IOException {
+        String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8).trim();
+        String name = raw;
+        if (raw.startsWith("{")) {
+            name = null;
+            try {
+                NElement e = NElementReader.ofJson().read(raw);
+                name = e.asObject().get().getStringValue("name").orNull();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (name == null || name.isBlank()) {
+            json(exchange, 400, "error", "name is required");
+            return;
+        }
+        try {
+            name = NaruSessionNames.normalize(name);
+        } catch (RuntimeException e) {
+            json(exchange, 400, "error", String.valueOf(e.getMessage()));
+            return;
+        }
+        if (!sessionExists(id)) {
+            json(exchange, 404, "error", "unknown session");
+            return;
+        }
+        Set<NaruTurn> turns = activeTurns.get(id);
+        boolean activeNow = turns != null && !turns.isEmpty();
+        NaruSession live = null;
+        try {
+            live = workspace.session(id).orNull();
+        } catch (RuntimeException ignored) {
+        }
+        if (live != null && live.isRunning()) {
+            try {
+                live.rename(name, NaruSessionNameSource.USER);
+                if (!activeNow) {
+                    live.save();
+                }
+            } catch (RuntimeException e) {
+                json(exchange, 500, "error", String.valueOf(e.getMessage()));
+                return;
+            }
+        } else {
+            boolean renamed = false;
+            try {
+                renamed = workspace.sessionCatalog().rename(id, name);
+            } catch (RuntimeException e) {
+                json(exchange, 500, "error", String.valueOf(e.getMessage()));
+                return;
+            }
+            if (!renamed) {
+                json(exchange, 409, "error", "session is not saved yet; send a turn before renaming");
+                return;
+            }
+        }
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("session", id)
+                .set("name", name)
                 .build());
     }
 

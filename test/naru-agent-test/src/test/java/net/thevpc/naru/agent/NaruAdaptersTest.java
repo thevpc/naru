@@ -102,6 +102,7 @@ public class NaruAdaptersTest {
             assertTrue(response.body().contains("id=\"cancel\""), "web client exposes turn cancellation");
             assertTrue(response.body().contains("/cancel"), "web client calls the cancel endpoint");
             assertTrue(response.body().contains("/history"), "web client loads saved history");
+            assertTrue(response.body().contains("id=\"renameSession\""), "web client can rename a session");
             assertTrue(response.body().contains("id=\"deleteSession\""), "web client can delete a saved session");
             assertTrue(NaruWebAdapter.serves("GET", "/web"), "web route serves the page");
             assertFalse(NaruWebAdapter.serves("POST", "/web"), "only GET is served");
@@ -200,6 +201,22 @@ public class NaruAdaptersTest {
             assertTrue(historyBody.get("items").get().asArray().get().children().size() >= 2, history.body());
             assertTrue(history.body().contains("remember alpha"), history.body());
             assertTrue(history.body().contains("alpha remembered"), history.body());
+
+            HttpResponse<String> renamed = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/hist-1/rename"))
+                    .header("Authorization", "Bearer token")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"Renamed History\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, renamed.statusCode(), renamed.body());
+            assertEquals("Renamed History", NElementReader.ofJson().read(renamed.body()).asObject().get()
+                    .getStringValue("name").get());
+            HttpResponse<String> listing = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions"))
+                    .header("Authorization", "Bearer token").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, listing.statusCode(), listing.body());
+            assertTrue(listing.body().contains("Renamed History"), listing.body());
 
             HttpResponse<String> deleted = client.send(HttpRequest.newBuilder(
                             URI.create(server.uri() + "/sessions/hist-1"))
