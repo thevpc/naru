@@ -163,6 +163,65 @@ public class NaruAdaptersTest {
         return new NaruModelConfig(NaruModelKey.of(providerName + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
     }
 
+    private static String scriptedAnsweringProvider(String providerName, String reply) {
+        NaruScriptedModelProvider provider = new NaruScriptedModelProvider(providerName)
+                .when("which model", r -> NaruMessageAssistant.answer(reply));
+        NExtensions.of().registerInstance(NaruModelProvider.class, provider);
+        return providerName;
+    }
+
+    @Test
+    void httpModelsListsAndPerTurnModelOverrideSwitchesModel() throws Exception {
+        String providerA = scriptedAnsweringProvider("model-a-" + System.nanoTime(), "answer from A");
+        String providerB = scriptedAnsweringProvider("model-b-" + System.nanoTime(), "answer from B");
+        NaruModelConfig modelA = new NaruModelConfig(
+                NaruModelKey.of(providerA + "/" + NaruScriptedModelProvider.DEFAULT_MODEL));
+        String modelBKey = providerB + "/" + NaruScriptedModelProvider.DEFAULT_MODEL;
+        Path dir = Files.createTempDirectory("naru-http-models-");
+        NaruWorkspace ws = NaruWorkspace.of().projectDirectory(NPath.of(dir));
+        try (NaruHttpTurnServer server = new NaruHttpTurnServer(ws, "token", modelA).start(0)) {
+            HttpClient client = HttpClient.newHttpClient();
+            HttpResponse<String> models = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/models"))
+                    .header("Authorization", "Bearer token").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, models.statusCode(), models.body());
+            NObjectElement modelsBody = NElementReader.ofJson().read(models.body()).asObject().get();
+            assertEquals(modelA.key().toString(), modelsBody.getStringValue("default").orNull());
+            assertTrue(models.body().contains(providerA + "/default"), models.body());
+            assertTrue(models.body().contains(providerB + "/default"), models.body());
+
+            assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(server.uri() + "/sessions"))
+                    .header("Authorization", "Bearer token").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"model-sel\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+            HttpResponse<String> first = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/model-sel/turns"))
+                    .header("Authorization", "Bearer token").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"text\":\"which model\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, first.statusCode(), first.body());
+            assertTrue(first.body().contains("answer from A"), first.body());
+
+            String overrideBody = "{\"text\":\"which model\",\"model\":\"" + modelBKey + "\"}";
+            HttpResponse<String> second = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/model-sel/turns"))
+                    .header("Authorization", "Bearer token").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(overrideBody))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, second.statusCode(), second.body());
+            assertTrue(second.body().contains("answer from B"), second.body());
+
+            HttpResponse<String> third = client.send(HttpRequest.newBuilder(
+                            URI.create(server.uri() + "/sessions/model-sel/turns"))
+                    .header("Authorization", "Bearer token").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"text\":\"which model\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, third.statusCode(), third.body());
+            assertTrue(third.body().contains("answer from B"), "model override persists on the task: " + third.body());
+        }
+    }
+
     @Test
     void httpHistoryAndDeleteExposeSavedConversation() throws Exception {
         Path dir = Files.createTempDirectory("naru-http-history-");

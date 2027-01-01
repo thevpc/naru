@@ -23,7 +23,11 @@ import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
 import net.thevpc.naru.api.store.NaruSessionConflictException;
+import net.thevpc.naru.api.model.NaruModelCapabilities;
 import net.thevpc.naru.api.model.NaruModelConfig;
+import net.thevpc.naru.api.model.NaruModelInfo;
+import net.thevpc.naru.api.model.NaruModelKey;
+import net.thevpc.naru.api.registry.NaruModelDiscoveryIssue;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.nuts.elem.NArrayElementBuilder;
 import net.thevpc.nuts.elem.NElement;
@@ -73,6 +77,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code DELETE /sessions/{id}} to delete a saved (non-live) session.</li>
  *   <li>{@code POST /sessions/{id}/rename} with {@code {"name":"..."}} to rename a
  *       saved or live session.</li>
+ *   <li>{@code GET /models} to list available providers/models plus discovery issues;
+ *       turn requests may include {@code "model":"provider/model"} as a per-turn override.</li>
  * </ul>
  */
 public final class NaruHttpTurnServer implements AutoCloseable {
@@ -82,6 +88,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
     private final NaruModelConfig model;
     private final Set<String> knownSessions = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Set<NaruTurn>> activeTurns = new ConcurrentHashMap<>();
+    private volatile NaruSession modelCatalogSession;
     private HttpServer http;
     private ExecutorService executor;
 
@@ -188,6 +195,10 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             }
             if ("GET".equals(method) && "/health".equals(path)) {
                 json(exchange, 200, "status", "ok");
+                return;
+            }
+            if ("GET".equals(method) && "/models".equals(path)) {
+                models(exchange);
                 return;
             }
             if ("GET".equals(method) && "/sessions".equals(path)) {
@@ -429,6 +440,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
         List<String> images = List.of();
         String requestId = null;
         String idempotencyKey = null;
+        NaruModelConfig modelOverride = null;
         if (raw.trim().startsWith("{")) {
             try {
                 NElement e = NElementReader.ofJson().read(raw);
@@ -439,6 +451,13 @@ public final class NaruHttpTurnServer implements AutoCloseable {
                 images = NaruServerSupport.stringArray(imgEl);
                 requestId = firstString(obj, "requestId", "request_id");
                 idempotencyKey = firstString(obj, "idempotencyKey", "idempotency_key");
+                String modelText = firstString(obj, "model");
+                if (modelText != null && !modelText.isBlank()) {
+                    NOptional<NaruModelKey> key = NaruModelKey.parse(modelText.trim());
+                    if (key != null && key.isPresent()) {
+                        modelOverride = new NaruModelConfig(key.get());
+                    }
+                }
             } catch (RuntimeException ignored) {
             }
         }
@@ -458,7 +477,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             exchange.sendResponseHeaders(200, 0);
             try (OutputStream out = exchange.getResponseBody()) {
                 SseInteraction interaction = new SseInteraction(out);
-                NaruTurnResult result = submit(id, text, images, requestId, idempotencyKey, interaction);
+                NaruTurnResult result = submit(id, text, images, requestId, idempotencyKey, interaction, modelOverride);
                 String json = NElementWriter.ofJson().formatPlain(resultElement(id, result, interaction.answer()));
                 out.write(("event: result\ndata: " + json + "\n\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
@@ -466,7 +485,7 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             return;
         }
         CaptureInteraction interaction = new CaptureInteraction();
-        NaruTurnResult result = submit(id, text, images, requestId, idempotencyKey, interaction);
+        NaruTurnResult result = submit(id, text, images, requestId, idempotencyKey, interaction, modelOverride);
         if (result.failure() != null) {
             json(exchange, 500, "error", String.valueOf(result.failure()));
             return;
@@ -482,11 +501,11 @@ public final class NaruHttpTurnServer implements AutoCloseable {
 
     private NaruTurnResult submit(String id, String text, List<String> images,
                                   String requestId, String idempotencyKey,
-                                  NaruInteraction interaction) throws Exception {
+                                  NaruInteraction interaction, NaruModelConfig modelOverride) throws Exception {
         NaruInput input = NaruInput.of(text == null ? "" : text, images);
         if (requestId != null && !requestId.isBlank()) input = input.requestId(requestId);
         if (idempotencyKey != null && !idempotencyKey.isBlank()) input = input.idempotencyKey(idempotencyKey);
-        NaruTurn turn = NaruServerSupport.submit(workspace, model, id, null, input, interaction);
+        NaruTurn turn = NaruServerSupport.submit(workspace, model, id, null, input, interaction, modelOverride);
         Set<NaruTurn> turns = activeTurns.computeIfAbsent(id, k -> ConcurrentHashMap.newKeySet());
         turns.add(turn);
         try {
@@ -501,6 +520,67 @@ public final class NaruHttpTurnServer implements AutoCloseable {
             turns.remove(turn);
             if (turns.isEmpty()) activeTurns.remove(id, turns);
         }
+    }
+
+    private NaruSession modelCatalogSession() {
+        NaruSession current = modelCatalogSession;
+        if (current != null) return current;
+        synchronized (this) {
+            if (modelCatalogSession == null) {
+                modelCatalogSession = workspace.newSession()
+                        .interaction(new NaruInteraction() { })
+                        .configureDefaults(true)
+                        .build();
+            }
+            return modelCatalogSession;
+        }
+    }
+
+    private void models(HttpExchange exchange) throws IOException {
+        NaruSession catalog = modelCatalogSession();
+        List<NaruModelInfo> infos;
+        try {
+            infos = catalog.registry().modelsInfos(catalog);
+        } catch (RuntimeException e) {
+            json(exchange, 500, "error", String.valueOf(e.getMessage()));
+            return;
+        }
+        var arr = NElement.ofArrayBuilder();
+        for (NaruModelInfo info : infos) {
+            if (info == null) continue;
+            NaruModelCapabilities caps = info.capabilities();
+            var o = NElement.ofObjectBuilder()
+                    .set("key", info.provider() + "/" + info.model())
+                    .set("provider", info.provider())
+                    .set("model", info.model())
+                    .set("local", info.isLocal())
+                    .set("free", info.isFree());
+            if (caps != null) {
+                o.set("contextLength", caps.contextLength())
+                        .set("tools", caps.isTools())
+                        .set("vision", caps.isVision())
+                        .set("thinking", caps.isThinking())
+                        .set("embedding", caps.isEmbedding());
+            }
+            arr.add(o.build());
+        }
+        var issues = NElement.ofArrayBuilder();
+        try {
+            for (NaruModelDiscoveryIssue issue : catalog.registry().modelDiscoveryIssues(catalog)) {
+                if (issue == null) continue;
+                issues.add(NElement.ofObjectBuilder()
+                        .set("provider", issue.provider())
+                        .set("kind", issue.kind() == null ? "" : issue.kind().name())
+                        .set("message", issue.message() == null ? "" : issue.message())
+                        .build());
+            }
+        } catch (RuntimeException ignored) {
+        }
+        jsonElement(exchange, 200, NElement.ofObjectBuilder()
+                .set("default", model == null ? null : model.key().toString())
+                .set("models", arr.build())
+                .set("issues", issues.build())
+                .build());
     }
 
     private record HistoryEntry(long taskId, String taskName, NaruReplayItem item) {

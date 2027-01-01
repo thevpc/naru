@@ -9,6 +9,7 @@ import net.thevpc.naru.api.agent.NaruSessionHandle;
 import net.thevpc.naru.api.agent.NaruTurn;
 import net.thevpc.naru.api.agent.NaruTurnResult;
 import net.thevpc.naru.api.agent.NaruWorkspace;
+import net.thevpc.naru.api.task.NaruTask;
 import net.thevpc.naru.api.model.NaruModelConfig;
 import net.thevpc.naru.api.task.NaruTaskSpec;
 import net.thevpc.nuts.elem.NElement;
@@ -135,7 +136,26 @@ final class NaruServerSupport {
 
     static NaruTurn submit(NaruWorkspace workspace, NaruModelConfig model, String id,
                            NPath workingDir, NaruInput input, NaruInteraction interaction) throws Exception {
+        return submit(workspace, model, id, workingDir, input, interaction, null);
+    }
+
+    /**
+     * Submits a turn with an optional per-turn model override. The override is applied to the
+     * live session's non-completed task(s) before the input is delivered, so it also updates
+     * a resumed session whose stored task previously used another model.
+     */
+    static NaruTurn submit(NaruWorkspace workspace, NaruModelConfig model, String id,
+                           NPath workingDir, NaruInput input, NaruInteraction interaction,
+                           NaruModelConfig modelOverride) throws Exception {
         NaruSessionHandle handle = builder(workspace, model, id, workingDir, interaction).buildHandle();
+        if (modelOverride != null) {
+            NaruSession live = handle.openSession();
+            for (NaruTask task : live.tasks()) {
+                if (task != null && !task.status().isCompleted()) {
+                    task.model(modelOverride);
+                }
+            }
+        }
         return handle.submit(input);
     }
 
